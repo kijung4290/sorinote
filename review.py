@@ -1,12 +1,15 @@
 """본인 검토 후에만 적용하는 화자·개인정보·문서 편집창."""
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
-from PyQt5.QtCore import QThread, pyqtSignal, Qt
+from PyQt5.QtCore import QThread, Qt
 from PyQt5.QtWidgets import (QDialog, QPlainTextEdit, QComboBox, QTabWidget, QWidget,
     QLineEdit, QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem, QHeaderView)
 from widgets import layout,button,label
 from notes import stamp
 import local_tools as tools
+
+ROLES={"상담자","이용자","진행자","담당자","보호자","대상자","내담자","사회복지사","참여자"}
 
 
 class Job(QThread):
@@ -28,6 +31,7 @@ class Review(QDialog):
         self.lib,self.key=window.lib,window.key
         self.lines=self.lib.lines(self.key)
         self.job=None
+        self.player_window=window
         self.setWindowTitle("소리노트 · 기록 검토")
         self.resize(860,680)
         self.setMinimumSize(750,510)
@@ -99,6 +103,16 @@ class Review(QDialog):
         self.editor=QPlainTextEdit()
         self.editor.setPlaceholderText("검토한 전사문을 복사하거나 AI 초안을 생성하세요. 여기서 직접 작성해도 됩니다.")
         doc.addWidget(self.editor)
+        playback=layout()
+        self.citations=QComboBox()
+        self.citations.setMinimumContentsLength(16)
+        self.citations.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        playback.addWidget(self.citations,1)
+        self.listen=button("근거 듣기",self.play_source)
+        playback.addWidget(self.listen)
+        playback.addWidget(button("정지",window.halt))
+        doc.addLayout(playback)
+        self.editor.textChanged.connect(self.update_citations)
         row=layout()
         row.addWidget(label("편집한 내용은 이 창을 닫기 전에 저장하세요.","muted"),1)
         for ext in ["txt","hwpx","hwp"]:
@@ -123,11 +137,13 @@ class Review(QDialog):
         except Exception:
             pass
         if not self.model.count():
-            self.status.setText("Ollama를 실행하고 로컬 모델을 설치하세요. 예) ollama pull qwen3:4b")
+            self.status.setText("Ollama를 실행하고 로컬 모델을 설치하세요. 예) ollama pull qwen2.5:1.5b")
         else:
+            self.model.setCurrentText("qwen2.5:1.5b")
             self.status.setText("설치된 로컬 모델을 찾았습니다. 자료 길이에 따라 몇 분 걸릴 수 있습니다.")
 
     def start(self,fn,callback):
+        self.player_window.halt()
         self.job=Job(fn)
         self.action=callback
         self.tabs.setEnabled(False)
@@ -181,22 +197,55 @@ class Review(QDialog):
         self.status.setText("화자를 저장했습니다. 이전에 생성한 초안은 자동 변경되지 않습니다.")
 
     def mask(self,s):
-        return tools.mask(s,self.extra.toPlainText())
+        names={line["speaker"].strip() for line in self.lines}
+        names={name for name in names if name not in ROLES and len(name)>1
+               and not re.fullmatch(r"(?:화자|발언자|참여자|speaker)\s*[A-Z0-9]+",name,re.I)}
+        return tools.mask(s,"\n".join([self.extra.toPlainText(),*sorted(names)]))
 
-    def reset_mask(self):
-        if self.source.document().isModified() and not self.confirm("수정한 미리보기를 원문에서 다시 만들까요?"):
-            return
+    def masked_original(self):
         names={}
         rows=[]
         for l in self.lines:
             who=l["speaker"]
-            if who and who not in ("상담자","이용자","진행자","담당자","보호자"):
+            if who and who not in ROLES:
                 who=names.setdefault(who,f"화자 {len(names)+1}")
             rows.append(f'[{stamp(l["start"])}] {who} {l["body"]}')
         memo=self.lib.get(self.key)["memo"]
         if memo:
             rows.append("[메모] "+memo)
-        self.source.setPlainText(self.mask("\n".join(rows)))
+        return self.mask("\n".join(rows))
+
+    def reset_mask(self):
+        if self.source.document().isModified() and not self.confirm("수정한 미리보기를 원문에서 다시 만들까요?"):
+            return
+        self.source.setPlainText(self.masked_original())
+        self.update_citations()
+
+    def update_citations(self):
+        self.citations.clear()
+        self.listen.setEnabled(False)
+        indices={}
+        for line in self.lines:
+            indices.setdefault(stamp(line["start"]),[]).append(line["start"])
+        for row in self.editor.toPlainText().splitlines():
+            if not row.strip().startswith("↳ "):
+                continue
+            match=tools.LABEL.match(row.strip()[2:])
+            if not match:
+                continue
+            tag,quote=match.groups()
+            times=indices.get(tag,[])
+            if len(times)==1 and quote:
+                self.citations.addItem(f"{tag}   {quote[:45]}",times[0])
+        if not self.citations.count():
+            self.citations.addItem("재생할 근거 구간이 없습니다.")
+        elif self.lib.get(self.key)["duration"]:
+            self.listen.setEnabled(True)
+
+    def play_source(self):
+        pos=self.citations.currentData()
+        if pos is not None and self.player_window.key==self.key:
+            self.player_window.seek(pos,True)
 
     def confirm(self,text):
         return QMessageBox.question(self,"소리노트",text,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
@@ -212,7 +261,7 @@ class Review(QDialog):
     def put(self,s):
         self.editor.setPlainText(self.mask(s))
         self.editor.document().setModified(True)
-        self.status.setText("저장 전 개인정보, 사실관계와 근거 시각을 확인하세요.")
+        self.status.setText("근거 듣기로 해당 위치부터 재생합니다. 인용이 맞아도 요약 내용은 직접 확인하세요.")
 
     def generate(self):
         model=self.model.currentText()
@@ -226,7 +275,8 @@ class Review(QDialog):
             self.status.setText("검토할 자료가 없습니다.")
             return
         if self.replace_ok():
-            self.start(lambda:tools.generate(model,kind,src,q),lambda s:self.put(kind+" · 검토용 초안\n\n"+s))
+            original=self.masked_original()
+            self.start(lambda:tools.generate(model,kind,src,q,original),lambda s:self.put(kind+" · 검토용 초안\n\n"+s))
 
     def export(self,ext):
         body=self.editor.toPlainText().strip()
@@ -262,4 +312,5 @@ class Review(QDialog):
 
     def reject(self):
         if self.can_close():
+            self.player_window.halt()
             super().reject()
