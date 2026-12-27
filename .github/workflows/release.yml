@@ -61,6 +61,8 @@ jobs:
         run: node tests/engine-smoke.cjs
       - name: Electron 실행 및 저장 시험
         run: npm run smoke
+      - name: 입력 테스트와 검색 이동 및 작은 창 확인
+        run: node tests/ux-smoke.cjs
       - name: 모든 파일을 올린 후 정식 릴리스 공개
         env:
           GH_TOKEN: ${{ github.token }}

@@ -7,7 +7,8 @@ const { updates } = require('./updates.cjs')
 const page = path.join(__dirname, '..', 'renderer', 'index.html')
 const formats = 'wav mp3 m4a aac flac ogg opus wma mp4 mkv mov webm avi 3gp amr aiff'.split(' ')
 const commands = new Set(['devices', 'settings', 'list', 'get', 'save', 'edit', 'mark', 'record',
-  'pause', 'stop', 'cancel', 'play', 'halt', 'delete', 'retry', 'review'])
+  'pause', 'stop', 'cancel', 'play', 'halt', 'delete', 'retry', 'review',
+  'probe', 'probeStop', 'pin', 'speed'])
 const library = path.join(process.env.LOCALAPPDATA, 'SoriNote')
 let win, engine, update
 let closing = false

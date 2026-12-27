@@ -1,6 +1,8 @@
 'use strict';
 
 (() => {
+  const UX = window.SoriUX;
+
   /* ===========================
      상수 및 라벨 매핑
      =========================== */
@@ -69,6 +71,8 @@
     sidebarSearch: $('sidebar-search'),
     btnSearchClear: $('btn-search-clear'),
     noteCount: $('note-count'),
+    noteFilters: $('note-filters'),
+    filterButtons: Array.from(document.querySelectorAll('#note-filters .filter-chip')),
     noteList: $('note-list'),
     noteEmpty: $('note-empty'),
     btnActivity: $('btn-activity'),
@@ -92,14 +96,21 @@
     dropZone: $('drop-zone'),
     btnRecord: $('btn-record'),
     btnPick: $('btn-pick'),
+    deviceDock: $('device-dock'),
     selectDevice: $('select-device'),
     deviceKindBadge: $('device-kind-badge'),
     btnRefreshDevices: $('btn-refresh-devices'),
     deviceTip: $('device-tip'),
+    btnProbe: $('btn-probe'),
+    probeLabel: $('probe-label'),
+    probeMeterCanvas: $('probe-meter-canvas'),
+    probeCountdown: $('probe-countdown'),
+    probeStatus: $('probe-status'),
 
     // 상세 화면 헤더 및 메타
     viewDetail: $('view-detail'),
     noteTitle: $('note-title'),
+    btnPin: $('btn-pin'),
     btnReview: $('btn-review'),
     exportMenuAnchor: $('export-menu-anchor'),
     btnExport: $('btn-export'),
@@ -116,10 +127,13 @@
     noteAlertText: $('note-alert-text'),
 
     // 오디오 / 녹음 데크
+    playerDeck: $('player-deck'),
     waveWrap: $('wave-wrap'),
     waveCanvas: $('wave-canvas'),
     waveHoverTip: $('wave-hover-tip'),
+    btnBack5: $('btn-back5'),
     btnPlay: $('btn-play'),
+    btnForward5: $('btn-forward5'),
     iconPlay: $('icon-play'),
     iconPause: $('icon-pause'),
     recBadge: $('rec-badge'),
@@ -128,6 +142,7 @@
     deckClock: $('deck-clock'),
     meterWrap: $('meter-wrap'),
     meterCanvas: $('meter-canvas'),
+    playSpeed: $('play-speed'),
     btnMark: $('btn-mark'),
     markLabel: $('mark-label'),
     btnPauseRec: $('btn-pause-rec'),
@@ -145,6 +160,8 @@
     // 전사문 탭
     findInput: $('find-input'),
     findCount: $('find-count'),
+    btnFindPrev: $('btn-find-prev'),
+    btnFindNext: $('btn-find-next'),
     btnFindClear: $('btn-find-clear'),
     btnCopy: $('btn-copy'),
     transcriptScroll: $('transcript-scroll'),
@@ -159,6 +176,20 @@
     highlightsEmpty: $('highlights-empty'),
     bookmarksList: $('bookmarks-list'),
     bookmarksEmpty: $('bookmarks-empty'),
+
+    // 네이티브 대화상자
+    retryDialog: $('retry-dialog'),
+    retryDialogForm: $('retry-dialog-form'),
+    retryCurrentMeta: $('retry-current-meta'),
+    retryLang: $('retry-lang'),
+    retryModel: $('retry-model'),
+    btnRetryCancel: $('btn-retry-cancel'),
+    btnRetryConfirm: $('btn-retry-confirm'),
+    deleteDialog: $('delete-dialog'),
+    deleteDialogForm: $('delete-dialog-form'),
+    deleteNoteName: $('delete-note-name'),
+    btnDeleteCancel: $('btn-delete-cancel'),
+    btnDeleteConfirm: $('btn-delete-confirm'),
   };
 
   /* ===========================
@@ -169,17 +200,33 @@
     version: '',
     model: 'small',
     lang: 'ko',
+    speed: 1,
     devices: [],
     selectedDeviceIndex: null,
     update: { state: 'idle', message: '' },
     updateChecking: false,
 
     query: '',
+    filter: 'all',
     notes: [],
     currentId: null,
     note: null,
     activeTab: 'transcript',
     findQuery: '',
+    findMatches: [],
+    findMatchPos: -1,
+    searchHitRowIndex: -1,
+
+    probe: {
+      active: false,
+      starting: false,
+      stopping: false,
+      level: 0,
+      remaining: 0,
+      message: '',
+      callSeq: 0,
+      eventSeq: 0,
+    },
 
     activity: {
       id: null,
@@ -205,6 +252,10 @@
     playPos: 0,
     currentRowIndex: -1,
 
+    // 녹음·전사 중 내용 보존 캐시
+    lineCache: new Map(),
+    showingPreservedId: null,
+
     // 동시성 및 입력 보호 상태
     listSeq: 0,
     listBusy: false,
@@ -215,6 +266,11 @@
     noteRefreshAgainId: null,
     inFlightSaves: new Map(),
     editingCell: null,
+    titleComposing: false,
+    memoComposing: false,
+    pinSaving: false,
+    speedSaving: false,
+    dialogTargetId: null,
 
     reviewOpen: false,
     cancelling: false,
@@ -233,6 +289,7 @@
     hoverX: 0,
     waveRaf: 0,
     meterRaf: 0,
+    probeMeterRaf: 0,
   };
 
   /* ===========================
@@ -247,11 +304,6 @@
     const s = rem % 60;
     const pad = (n) => String(n).padStart(2, '0');
     return (h > 0 ? pad(h) + ':' : '') + pad(m) + ':' + pad(s);
-  }
-
-  function clamp(value, min, max) {
-    if (!Number.isFinite(value)) return min;
-    return Math.min(max, Math.max(min, value));
   }
 
   function round2(value) {
@@ -277,14 +329,31 @@
     };
   }
 
+  function normalizeMatch(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const field =
+      raw.field === 'line' || raw.field === 'memo' || raw.field === 'title' ? raw.field : null;
+    if (!field) return null;
+    const text = raw.text != null ? String(raw.text) : '';
+    const hasStart = raw.start !== null && raw.start !== undefined && raw.start !== '';
+    const numStart = hasStart ? Number(raw.start) : NaN;
+    const start = Number.isFinite(numStart) ? Math.max(0, numStart) : null;
+    return { field, text, start };
+  }
+
   function normalizeNote(raw) {
     const lines = Array.isArray(raw && raw.lines) ? raw.lines.map(normalizeLine) : [];
-    const highlights = Array.isArray(raw && raw.highlights) ? raw.highlights.map(normalizeLine) : [];
+    const highlights = Array.isArray(raw && raw.highlights)
+      ? raw.highlights.map(normalizeLine)
+      : [];
     const peaks = Array.isArray(raw && raw.peaks)
-      ? raw.peaks.map((v) => clamp(Math.round(Number(v) || 0), 0, 255))
+      ? raw.peaks.map((v) => UX.clamp(Math.round(Number(v) || 0), 0, 255))
       : [];
     const marks = Array.isArray(raw && raw.marks)
-      ? raw.marks.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b)
+      ? raw.marks
+          .map((v) => Number(v))
+          .filter((v) => Number.isFinite(v) && v >= 0)
+          .sort((a, b) => a - b)
       : [];
 
     return {
@@ -297,6 +366,7 @@
       lang: raw.lang != null ? String(raw.lang) : 'ko',
       memo: raw.memo != null ? String(raw.memo) : '',
       error: raw.error != null ? String(raw.error) : '',
+      pinned: Boolean(raw && raw.pinned),
       peaks,
       marks,
       lines,
@@ -316,7 +386,15 @@
     if (!state.note) return false;
     if (isCurrentNoteActive()) return false;
     if (state.note.state === 'waiting') return false;
+    if (state.showingPreservedId === state.note.id) return false;
     return true;
+  }
+
+  function isAnyDialogOpen() {
+    return Boolean(
+      (dom.retryDialog && dom.retryDialog.open) ||
+        (dom.deleteDialog && dom.deleteDialog.open)
+    );
   }
 
   function getSelectedDevice() {
@@ -354,13 +432,58 @@
   }
 
   /* ===========================
-     토스트 알림
+     SVG 아이콘 생성 (안전 DOM 전용)
+     =========================== */
+  function createPinIconSvg() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ui-icon');
+
+    const needle = document.createElementNS(SVG_NS, 'path');
+    needle.setAttribute('d', 'M12 17v5');
+    svg.appendChild(needle);
+
+    const body = document.createElementNS(SVG_NS, 'path');
+    body.setAttribute('class', 'pin-body');
+    body.setAttribute(
+      'd',
+      'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z'
+    );
+    svg.appendChild(body);
+    return svg;
+  }
+
+  function createBookmarkMiniSvg() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ui-icon');
+
+    const flag = document.createElementNS(SVG_NS, 'path');
+    flag.setAttribute('d', 'M6.5 20.5V4.5h12l-2.8 4.8 2.8 4.7h-12');
+    svg.appendChild(flag);
+    return svg;
+  }
+
+  function createCloseIconSvg() {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ui-icon');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M7 7l10 10M17 7L7 17');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /* ===========================
+     토스트 알림 및 상태 피드백
      =========================== */
   function showToast(message, isError = false, durationMs = 4200) {
     const text = String(message || '').trim();
     if (!text) return;
 
-    // 동일한 내용의 중복 토스트 방지
     const existing = Array.from(dom.toastRegion.children).find(
       (node) => node.dataset.message === text
     );
@@ -428,25 +551,53 @@
   }
 
   /* ===========================
-     사이드바 렌더링
+     사이드바 렌더링 및 필터
      =========================== */
+  function renderFilterButtons() {
+    for (const btn of dom.filterButtons) {
+      const active = btn.dataset.filter === state.filter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function setListFilter(filterKey) {
+    state.filter = filterKey || 'all';
+    renderFilterButtons();
+    renderNoteList();
+  }
+
+  function resetSidebarSearchAndFilter() {
+    if (state.searchTimer) {
+      clearTimeout(state.searchTimer);
+      state.searchTimer = null;
+    }
+    state.query = '';
+    dom.sidebarSearch.value = '';
+    dom.btnSearchClear.hidden = true;
+    state.filter = 'all';
+    renderFilterButtons();
+  }
+
   function renderNoteList() {
-    const notes = state.notes;
-    dom.noteCount.textContent = String(notes.length);
+    const allNotes = state.notes;
+    const filtered = UX.filterNotes(allNotes, state.filter);
+    const query = state.query.trim();
+
+    dom.noteCount.textContent =
+      state.filter === 'all' ? String(filtered.length) : filtered.length + '/' + allNotes.length;
     dom.noteList.textContent = '';
 
-    if (notes.length === 0) {
+    if (filtered.length === 0) {
       dom.noteEmpty.hidden = false;
-      dom.noteEmpty.textContent = state.query.trim()
-        ? '검색 결과가 없습니다.'
-        : '첫 기록이 여기에 저장됩니다.';
+      dom.noteEmpty.textContent = UX.getEmptyListMessage(allNotes.length, state.filter, query);
       return;
     }
 
     dom.noteEmpty.hidden = true;
     const frag = document.createDocumentFragment();
 
-    for (const item of notes) {
+    for (const item of filtered) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'note-item' + (item.id === state.currentId ? ' is-selected' : '');
@@ -455,10 +606,25 @@
       btn.setAttribute('aria-selected', item.id === state.currentId ? 'true' : 'false');
       btn.title = item.title || '제목 없는 기록';
 
+      // 상단 줄: 제목(정확 일치 유지) + 고정 표시(별도 형제 요소)
+      const topEl = document.createElement('span');
+      topEl.className = 'note-item-top';
+
       const titleEl = document.createElement('span');
       titleEl.className = 'note-item-title';
       titleEl.textContent = item.title || '제목 없는 기록';
+      topEl.appendChild(titleEl);
 
+      if (item.pinned) {
+        const pinBadge = document.createElement('span');
+        pinBadge.className = 'note-pin-badge';
+        pinBadge.title = '상단 고정됨';
+        pinBadge.setAttribute('aria-hidden', 'true');
+        pinBadge.appendChild(createPinIconSvg());
+        topEl.appendChild(pinBadge);
+      }
+
+      // 하단 메타 줄: 날짜 + 책갈피 수 + 길이/상태
       const metaEl = document.createElement('span');
       metaEl.className = 'note-item-meta';
 
@@ -468,6 +634,17 @@
 
       const infoEl = document.createElement('span');
       infoEl.className = 'note-item-info';
+
+      if (item.markCount > 0) {
+        const markBadge = document.createElement('span');
+        markBadge.className = 'note-mark-badge';
+        markBadge.title = '책갈피 ' + item.markCount + '개';
+        markBadge.appendChild(createBookmarkMiniSvg());
+        const countSpan = document.createElement('span');
+        countSpan.textContent = String(item.markCount);
+        markBadge.appendChild(countSpan);
+        infoEl.appendChild(markBadge);
+      }
 
       if (item.state === 'done') {
         const durEl = document.createElement('span');
@@ -493,8 +670,34 @@
 
       metaEl.appendChild(dateEl);
       metaEl.appendChild(infoEl);
-      btn.appendChild(titleEl);
+      btn.appendChild(topEl);
       btn.appendChild(metaEl);
+
+      // 검색 시 제목 외(전사문/메모) 일치 발췌문 안전 하이라이트
+      if (query && item.match && item.match.field !== 'title' && item.match.text.trim()) {
+        const matchRow = document.createElement('span');
+        matchRow.className = 'note-item-match';
+
+        const tag = document.createElement('span');
+        tag.className =
+          'note-match-tag' + (item.match.field === 'memo' ? ' is-memo' : '');
+        if (item.match.field === 'memo') {
+          tag.textContent = '메모';
+        } else if (item.match.start !== null) {
+          tag.textContent = stamp(item.match.start);
+        } else {
+          tag.textContent = '전사문';
+        }
+
+        const excerpt = document.createElement('span');
+        excerpt.className = 'note-match-text';
+        UX.appendHighlightedText(excerpt, item.match.text, query, 'search-excerpt-mark');
+
+        matchRow.appendChild(tag);
+        matchRow.appendChild(excerpt);
+        btn.appendChild(matchRow);
+      }
+
       frag.appendChild(btn);
     }
 
@@ -534,7 +737,8 @@
       return;
     }
 
-    const baseText = progress || (recording ? (paused ? '일시 정지' : '녹음 중') : '전사 진행 중');
+    const baseText =
+      progress || (recording ? (paused ? '일시 정지' : '녹음 중') : '전사 진행 중');
     const suffix = pending > 0 ? ' · 대기 ' + pending : '';
     const fullText = baseText + suffix;
 
@@ -547,7 +751,11 @@
   }
 
   function renderUpdateStatus() {
-    const ver = state.version ? (state.version.startsWith('v') ? state.version : 'v' + state.version) : '';
+    const ver = state.version
+      ? state.version.startsWith('v')
+        ? state.version
+        : 'v' + state.version
+      : '';
     dom.appVersion.textContent = ver;
 
     const uState = (state.update && state.update.state) || 'idle';
@@ -564,7 +772,7 @@
   }
 
   /* ===========================
-     홈 화면 렌더링
+     홈 화면 및 입력 테스트 렌더링
      =========================== */
   function renderHomeOptions() {
     dom.selectLang.value = state.lang;
@@ -583,8 +791,8 @@
       opt.selected = true;
       select.appendChild(opt);
       select.disabled = true;
+      select.title = '';
     } else {
-      select.disabled = !state.bridgeReady || state.activity.recording;
       const frag = document.createDocumentFragment();
       for (const dev of state.devices) {
         const opt = document.createElement('option');
@@ -606,28 +814,116 @@
     const dev = getSelectedDevice();
     const hasDevice = Boolean(dev);
     const hasActiveTask = Boolean(state.activity.id);
+    const probing = state.probe.active;
+    const probeLocked = probing || state.probe.starting || state.probe.stopping;
 
     dom.btnRecord.disabled = !state.bridgeReady || !hasDevice || hasActiveTask;
+    if (!hasDevice) {
+      dom.btnRecord.title = '연결된 녹음 장치가 없어 녹음할 수 없습니다.';
+    } else if (hasActiveTask) {
+      dom.btnRecord.title = '진행 중인 작업이 끝난 뒤 녹음할 수 있습니다.';
+    } else {
+      dom.btnRecord.title = '선택한 장치로 녹음 시작';
+    }
     dom.btnPick.disabled = !state.bridgeReady || state.activity.recording;
-    dom.btnRefreshDevices.disabled = !state.bridgeReady || state.activity.recording;
-    dom.selectDevice.disabled = !state.bridgeReady || !hasDevice || state.activity.recording;
+    dom.btnRefreshDevices.disabled =
+      !state.bridgeReady || state.activity.recording || probeLocked;
+    dom.selectDevice.disabled =
+      !state.bridgeReady || !hasDevice || state.activity.recording || probeLocked;
+
+    dom.deviceDock.classList.toggle('is-loopback', Boolean(dev && dev.loopback));
+    dom.deviceDock.classList.toggle('is-empty', !hasDevice);
 
     if (!hasDevice) {
       dom.deviceKindBadge.hidden = true;
+      dom.selectDevice.title = '';
       dom.deviceTip.textContent =
-        '녹음 장치를 연결한 뒤 새로고침하세요. 음성·영상 파일 전사는 바로 사용할 수 있습니다.';
+        '연결된 녹음 장치가 없어 녹음할 수 없습니다. 장치를 연결한 뒤 새로고침하세요. 음성·영상 파일 불러오기는 바로 사용할 수 있습니다.';
     } else if (dev.loopback) {
       dom.deviceKindBadge.hidden = false;
-      dom.deviceKindBadge.textContent = 'PC 소리';
+      dom.deviceKindBadge.textContent = 'PC 소리 · 출력만 녹음';
       dom.deviceKindBadge.classList.add('is-loopback');
+      dom.selectDevice.title = 'PC 소리 · ' + dev.name;
       dom.deviceTip.textContent =
-        '선택한 출력 장치에서 재생하는 소리만 녹음합니다. 마이크 음성은 포함되지 않습니다.';
+        '선택한 출력 장치에서 재생되는 PC 소리만 기록합니다. 내 마이크 목소리는 녹음되지 않습니다.';
     } else {
       dom.deviceKindBadge.hidden = false;
-      dom.deviceKindBadge.textContent = '마이크';
+      dom.deviceKindBadge.textContent = '마이크 · 주변 대화';
       dom.deviceKindBadge.classList.remove('is-loopback');
+      dom.selectDevice.title = '마이크 · ' + dev.name;
       dom.deviceTip.textContent =
-        '선택한 마이크로 주변 소리를 녹음합니다. 녹음 전에 참여자의 동의를 확인하세요.';
+        '선택한 마이크로 주변 소리를 기록합니다. 대화를 녹음하기 전 참여자의 동의를 확인하세요.';
+    }
+
+    renderProbeControls();
+  }
+
+  function renderProbeControls() {
+    const hasDevice = Boolean(getSelectedDevice());
+    const probing = state.probe.active;
+    const busy = state.probe.starting || state.probe.stopping;
+
+    dom.btnProbe.disabled =
+      !state.bridgeReady || !hasDevice || state.activity.recording || busy;
+    dom.btnProbe.classList.toggle('is-probing', probing);
+    dom.probeLabel.textContent = probing ? '테스트 중지' : '입력 테스트';
+    dom.btnProbe.title = probing
+      ? '진행 중인 입력 테스트 중지'
+      : '선택한 장치로 5초간 입력 신호 확인';
+
+    dom.probeCountdown.hidden = !probing;
+    dom.probeCountdown.textContent = state.probe.remaining + '초';
+
+    if (!hasDevice) {
+      dom.probeStatus.textContent = '연결된 녹음 장치가 없어 입력 테스트를 사용할 수 없습니다.';
+      dom.probeStatus.dataset.tone = 'idle';
+    } else if (probing) {
+      const base = state.probe.message.trim() || '입력 소리를 확인하는 중…';
+      dom.probeStatus.textContent = base.includes('저장')
+        ? base
+        : base + ' · 테스트 소리는 저장되지 않습니다.';
+      dom.probeStatus.dataset.tone = 'active';
+    } else if (state.probe.message.trim()) {
+      dom.probeStatus.textContent = state.probe.message.trim();
+      dom.probeStatus.dataset.tone = UX.classifyProbeTone(false, state.probe.message);
+    } else {
+      dom.probeStatus.textContent =
+        '5초간 입력 신호를 확인합니다. 테스트 소리는 저장되지 않습니다.';
+      dom.probeStatus.dataset.tone = 'idle';
+    }
+  }
+
+  function scheduleProbeMeterDraw() {
+    if (state.probeMeterRaf) return;
+    state.probeMeterRaf = window.requestAnimationFrame(() => {
+      state.probeMeterRaf = 0;
+      UX.drawSegmentedMeter(dom.probeMeterCanvas, {
+        width: 168,
+        height: 16,
+        segments: 22,
+        gap: 2,
+        level: state.probe.active ? state.probe.level : 0,
+        active: state.probe.active,
+      });
+    });
+  }
+
+  function stopProbeIfActive(sendApi = true) {
+    const wasActive = state.probe.active || state.probe.starting;
+    if (!wasActive) return;
+
+    state.probe.active = false;
+    state.probe.starting = false;
+    state.probe.stopping = false;
+    state.probe.level = 0;
+    state.probe.remaining = 0;
+    renderDeviceTipAndActions();
+    scheduleProbeMeterDraw();
+
+    if (sendApi && state.bridgeReady) {
+      apiCall('probeStop').catch(() => {
+        // 이미 종료된 테스트는 조용히 무시
+      });
     }
   }
 
@@ -647,6 +943,7 @@
       }
     } else {
       renderDeviceTipAndActions();
+      scheduleProbeMeterDraw();
     }
   }
 
@@ -657,18 +954,40 @@
     const note = state.note;
     if (!note) return;
 
-    if (document.activeElement !== dom.noteTitle && !hasInFlightSave('title:' + note.id)) {
+    if (
+      document.activeElement !== dom.noteTitle &&
+      !state.titleComposing &&
+      !hasInFlightSave('title:' + note.id)
+    ) {
       dom.noteTitle.value = note.title;
     }
+    dom.noteTitle.title = note.title || '제목 없는 기록';
 
     const modelText = MODEL_SHORT[note.model] || note.model;
-    const langText = LANG_SHORT[note.lang] != null ? LANG_SHORT[note.lang] : (note.lang || '자동').toUpperCase();
+    const langText =
+      LANG_SHORT[note.lang] != null ? LANG_SHORT[note.lang] : (note.lang || '자동').toUpperCase();
     const parts = [note.created, modelText, langText].filter(Boolean);
+    if (note.duration > 0 && !isRecordingCurrentNote()) {
+      parts.push(stamp(note.duration));
+    }
     dom.noteMeta.textContent = parts.join('  ·  ');
+    dom.noteMeta.title = dom.noteMeta.textContent;
 
+    renderPinButton();
     renderDetailStatus();
     renderDetailAlert();
     renderDetailControls();
+  }
+
+  function renderPinButton() {
+    const note = state.note;
+    if (!note) return;
+    const pinned = Boolean(note.pinned);
+    dom.btnPin.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    dom.btnPin.classList.toggle('is-pinned', pinned);
+    dom.btnPin.title = pinned ? '고정 해제' : '목록 상단에 고정';
+    dom.btnPin.setAttribute('aria-label', pinned ? '고정 해제' : '목록 상단에 고정');
+    dom.btnPin.disabled = !state.bridgeReady || state.pinSaving;
   }
 
   function renderDetailStatus() {
@@ -688,6 +1007,7 @@
     }
 
     dom.noteStatus.textContent = label;
+    dom.noteStatus.title = label;
     dom.noteStatus.classList.remove('is-record', 'is-error', 'is-muted');
     if (recording) {
       dom.noteStatus.classList.add('is-record');
@@ -726,8 +1046,10 @@
     const waiting = note.state === 'waiting';
     const hasAudio = note.duration > 0;
     const isPlayingThis = Boolean(state.playback.playing && state.playback.id === note.id);
+    const transportDisabled = !state.bridgeReady || !hasAudio || state.activity.recording;
 
     // 상단 액션 버튼
+    renderPinButton();
     dom.btnReview.disabled = !state.bridgeReady || active || waiting || state.reviewOpen;
     dom.btnReview.textContent = state.reviewOpen ? '검토 창 열림…' : '기록 검토';
     dom.btnExport.disabled = !state.bridgeReady || active || waiting;
@@ -740,13 +1062,27 @@
     if (wavItem) wavItem.disabled = !hasAudio;
     if (srtItem) srtItem.disabled = note.lines.length === 0;
 
-    // 데크 좌측: 재생 vs 녹음 표시
+    // 데크 시각 상태 및 재생/녹음 제어
+    dom.playerDeck.classList.toggle('is-playing', isPlayingThis);
+    dom.playerDeck.classList.toggle('is-recording', recording);
+
+    dom.btnBack5.hidden = recording;
+    dom.btnBack5.disabled = transportDisabled;
+
     dom.btnPlay.hidden = recording;
-    dom.btnPlay.disabled = !state.bridgeReady || !hasAudio || state.activity.recording;
+    dom.btnPlay.disabled = transportDisabled;
+    dom.btnPlay.classList.toggle('is-playing', isPlayingThis);
     dom.iconPlay.hidden = isPlayingThis;
     dom.iconPause.hidden = !isPlayingThis;
     dom.btnPlay.setAttribute('aria-label', isPlayingThis ? '일시 정지' : '재생');
-    dom.btnPlay.title = isPlayingThis ? '일시 정지' : '재생';
+    dom.btnPlay.title = isPlayingThis ? '일시 정지 (Space)' : '재생 (Space)';
+
+    dom.btnForward5.hidden = recording;
+    dom.btnForward5.disabled = transportDisabled;
+
+    dom.playSpeed.hidden = recording;
+    dom.playSpeed.disabled = transportDisabled || state.speedSaving;
+    dom.playSpeed.value = String(state.speed);
 
     dom.recBadge.hidden = !recording;
     dom.recBadge.classList.toggle('is-paused', Boolean(state.activity.paused));
@@ -765,7 +1101,7 @@
     // 파형 상호작용 커서
     dom.waveCanvas.classList.toggle('is-disabled', recording || !hasAudio);
 
-    // 복사 버튼
+    // 원문 복사 버튼
     dom.btnCopy.disabled = !state.bridgeReady || note.lines.length === 0;
 
     renderClockAndBookmarkButton();
@@ -781,7 +1117,9 @@
     const recording = isRecordingCurrentNote();
     const curPos = recording
       ? state.live.elapsed
-      : (state.scrubbing ? state.scrubPos : state.playPos);
+      : state.scrubbing
+        ? state.scrubPos
+        : state.playPos;
 
     if (recording) {
       dom.deckClock.textContent = stamp(curPos);
@@ -789,7 +1127,10 @@
       dom.deckClock.textContent = stamp(curPos) + ' / ' + stamp(note.duration);
     }
 
-    dom.waveCanvas.setAttribute('aria-valuemax', String(Math.round(recording ? curPos : note.duration)));
+    dom.waveCanvas.setAttribute(
+      'aria-valuemax',
+      String(Math.round(recording ? curPos : note.duration))
+    );
     dom.waveCanvas.setAttribute('aria-valuenow', String(Math.round(curPos)));
 
     const isMarkedHere = note.marks.some((m) => Math.abs(m - curPos) < MARK_TOLERANCE_SEC);
@@ -815,11 +1156,15 @@
     if (isRecordingCurrentNote()) {
       dom.transcriptHint.textContent =
         '약 10초 단위의 미리보기입니다. 녹음 종료 후 선택한 모델로 전체 음성을 다시 전사합니다.';
+    } else if (state.showingPreservedId === note.id) {
+      dom.transcriptHint.textContent =
+        '이전 전사 내용을 유지하고 있습니다. 새 전사 결과가 준비되면 차례로 교체됩니다.';
     } else if (isCurrentNoteActive() || note.state === 'waiting') {
-      dom.transcriptHint.textContent = '작업이 끝나면 화자와 전사문을 클릭해 수정할 수 있습니다.';
+      dom.transcriptHint.textContent =
+        '작업이 끝나면 화자와 전사문을 클릭해 수정할 수 있습니다.';
     } else {
       dom.transcriptHint.textContent =
-        '시간을 눌러 해당 구간부터 재생하세요. 화자와 문장을 클릭해 수정하면 즉시 자동 저장됩니다.';
+        '시각을 눌러 재생하세요. 수정은 자동 저장됩니다. 원문 복사 시 개인정보가 포함됩니다.';
     }
   }
 
@@ -836,60 +1181,19 @@
   }
 
   /* ===========================
-     전사문 테이블 렌더링 및 인라인 편집
+     전사문 테이블 렌더링, 찾기 순환 및 인라인 편집
      =========================== */
-  function appendHighlightedText(container, text, query) {
-    container.textContent = '';
-    if (!text) return;
-    if (!query) {
-      container.textContent = text;
-      return;
-    }
-
-    const lowerText = text.toLocaleLowerCase();
-    const lowerQuery = query.toLocaleLowerCase();
-    const qLen = lowerQuery.length;
-    if (!qLen) {
-      container.textContent = text;
-      return;
-    }
-
-    let cursor = 0;
-    let idx = lowerText.indexOf(lowerQuery, cursor);
-    if (idx === -1) {
-      container.textContent = text;
-      return;
-    }
-
-    const frag = document.createDocumentFragment();
-    while (idx !== -1) {
-      if (idx > cursor) {
-        frag.appendChild(document.createTextNode(text.slice(cursor, idx)));
-      }
-      const mark = document.createElement('mark');
-      mark.className = 'find-mark';
-      mark.textContent = text.slice(idx, idx + qLen);
-      frag.appendChild(mark);
-      cursor = idx + qLen;
-      idx = lowerText.indexOf(lowerQuery, cursor);
-    }
-    if (cursor < text.length) {
-      frag.appendChild(document.createTextNode(text.slice(cursor)));
-    }
-    container.appendChild(frag);
-  }
-
   function renderCellDisplay(cellEl, field, value, query) {
     if (field === 'speaker') {
       const hasValue = value.trim().length > 0;
       cellEl.classList.toggle('is-empty', !hasValue);
       if (hasValue) {
-        appendHighlightedText(cellEl, value, query);
+        UX.appendHighlightedText(cellEl, value, query, 'find-mark');
       } else {
         cellEl.textContent = '화자 입력';
       }
     } else {
-      appendHighlightedText(cellEl, value, query);
+      UX.appendHighlightedText(cellEl, value, query, 'find-mark');
     }
   }
 
@@ -945,8 +1249,15 @@
     }
 
     dom.transcriptRows.appendChild(frag);
-    applyTranscriptFilter();
+    applyTranscriptFind({ preserveIndex: preserveScroll });
     syncCurrentTranscriptRow(false);
+
+    if (
+      state.searchHitRowIndex >= 0 &&
+      dom.transcriptRows.children[state.searchHitRowIndex]
+    ) {
+      dom.transcriptRows.children[state.searchHitRowIndex].classList.add('is-search-hit');
+    }
 
     if (preserveScroll) {
       dom.transcriptScroll.scrollTop = prevScrollTop;
@@ -974,29 +1285,82 @@
     }
   }
 
-  function applyTranscriptFilter() {
+  function clearTranscriptFind() {
+    state.findQuery = '';
+    state.findMatches = [];
+    state.findMatchPos = -1;
+    dom.findInput.value = '';
+    applyTranscriptFind();
+  }
+
+  function renderFindControls() {
+    const query = state.findQuery.trim();
+    const total = state.findMatches.length;
+
+    dom.btnFindClear.hidden = state.findQuery.length === 0;
+    dom.btnFindPrev.hidden = !query;
+    dom.btnFindNext.hidden = !query;
+
+    if (!query) {
+      dom.findCount.hidden = true;
+      dom.findCount.textContent = '';
+      dom.findCount.classList.remove('is-empty');
+      return;
+    }
+
+    dom.findCount.hidden = false;
+    if (total === 0) {
+      dom.findCount.textContent = '0건';
+      dom.findCount.classList.add('is-empty');
+      dom.btnFindPrev.disabled = true;
+      dom.btnFindNext.disabled = true;
+    } else if (state.findMatchPos >= 0 && state.findMatchPos < total) {
+      dom.findCount.textContent = state.findMatchPos + 1 + ' / ' + total;
+      dom.findCount.classList.remove('is-empty');
+      dom.btnFindPrev.disabled = false;
+      dom.btnFindNext.disabled = false;
+    } else {
+      dom.findCount.textContent = total + '건';
+      dom.findCount.classList.remove('is-empty');
+      dom.btnFindPrev.disabled = false;
+      dom.btnFindNext.disabled = false;
+    }
+  }
+
+  function syncActiveFindRowHighlight() {
+    const rows = dom.transcriptRows.children;
+    const activeRowIndex =
+      state.findMatchPos >= 0 && state.findMatchPos < state.findMatches.length
+        ? state.findMatches[state.findMatchPos]
+        : -1;
+
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle('is-find-active', i === activeRowIndex);
+    }
+    return activeRowIndex;
+  }
+
+  function applyTranscriptFind(options = {}) {
     const note = state.note;
     if (!note) return;
 
     const query = state.findQuery.trim();
     const lowerQ = query.toLocaleLowerCase();
     const rows = dom.transcriptRows.children;
-    let visibleCount = 0;
+    const matches = [];
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       const line = note.lines[i];
       if (!line) continue;
 
+      row.hidden = false;
       const matched =
-        !lowerQ ||
-        line.speaker.toLocaleLowerCase().includes(lowerQ) ||
-        line.body.toLocaleLowerCase().includes(lowerQ);
+        Boolean(lowerQ) &&
+        (line.speaker.toLocaleLowerCase().includes(lowerQ) ||
+          line.body.toLocaleLowerCase().includes(lowerQ));
+      if (matched) matches.push(i);
 
-      row.hidden = !matched;
-      if (matched) visibleCount++;
-
-      // 현재 편집 중인 셀은 건드리지 않고 표시 텍스트만 하이라이트 갱신
       const isEditingRow = state.editingCell && state.editingCell.index === i;
       if (!isEditingRow || state.editingCell.field !== 'speaker') {
         const spCell = row.querySelector('.cell-speaker');
@@ -1008,19 +1372,49 @@
       }
     }
 
-    dom.btnFindClear.hidden = state.findQuery.length === 0;
-    if (query) {
-      dom.findCount.hidden = false;
-      dom.findCount.textContent = visibleCount + ' / ' + note.lines.length;
+    state.findMatches = matches;
+    if (!query || matches.length === 0) {
+      state.findMatchPos = -1;
+    } else if (options.preserveIndex) {
+      if (state.findMatchPos >= matches.length) {
+        state.findMatchPos = matches.length - 1;
+      }
     } else {
-      dom.findCount.hidden = true;
-      dom.findCount.textContent = '';
+      // 입력 중에는 첫 Enter가 1번 일치로 바로 탐색하도록 대기(-1)
+      state.findMatchPos = -1;
     }
 
-    updateTranscriptEmptyState(visibleCount);
+    syncActiveFindRowHighlight();
+    renderFindControls();
+    updateTranscriptEmptyState();
   }
 
-  function updateTranscriptEmptyState(visibleCount) {
+  function stepTranscriptFind(direction) {
+    const note = state.note;
+    if (!note || !state.findQuery.trim() || state.findMatches.length === 0) return;
+
+    const total = state.findMatches.length;
+    if (state.findMatchPos < 0) {
+      state.findMatchPos = direction >= 0 ? 0 : total - 1;
+    } else {
+      state.findMatchPos = (state.findMatchPos + direction + total) % total;
+    }
+
+    const rowIndex = syncActiveFindRowHighlight();
+    renderFindControls();
+
+    const rowEl = dom.transcriptRows.children[rowIndex];
+    if (rowEl) {
+      UX.scrollElementIntoCenter(dom.transcriptScroll, rowEl);
+    }
+
+    const line = note.lines[rowIndex];
+    if (line && !isRecordingCurrentNote() && note.duration > 0) {
+      seekPosition(line.start, false);
+    }
+  }
+
+  function updateTranscriptEmptyState() {
     const note = state.note;
     if (!note) {
       dom.transcriptEmpty.hidden = true;
@@ -1030,9 +1424,11 @@
     if (note.lines.length === 0) {
       dom.transcriptEmpty.hidden = false;
       if (isRecordingCurrentNote()) {
-        dom.transcriptEmpty.textContent = '녹음 중입니다. 약 10초 단위로 미리보기 전사가 나타납니다.';
+        dom.transcriptEmpty.textContent =
+          '녹음 중입니다. 약 10초 단위로 미리보기 전사가 나타납니다.';
       } else if (note.state === 'waiting') {
-        dom.transcriptEmpty.textContent = '전사 대기 중입니다. 차례가 되면 자동으로 시작됩니다.';
+        dom.transcriptEmpty.textContent =
+          '전사 대기 중입니다. 차례가 되면 자동으로 시작됩니다.';
       } else if (isCurrentNoteActive() || note.state === 'decode' || note.state === 'run') {
         dom.transcriptEmpty.textContent = '음성을 전사하고 있습니다…';
       } else {
@@ -1041,12 +1437,7 @@
       return;
     }
 
-    if (visibleCount === 0 && state.findQuery.trim()) {
-      dom.transcriptEmpty.hidden = false;
-      dom.transcriptEmpty.textContent = '찾는 내용이 포함된 전사문이 없습니다.';
-    } else {
-      dom.transcriptEmpty.hidden = true;
-    }
+    dom.transcriptEmpty.hidden = true;
   }
 
   function findRowIndexForPosition(pos) {
@@ -1082,7 +1473,12 @@
       const targetRow = rows[nextIdx];
       targetRow.classList.add('is-current');
 
-      if (shouldScroll && !targetRow.hidden && !state.editingCell && state.activeTab === 'transcript') {
+      if (
+        shouldScroll &&
+        !targetRow.hidden &&
+        !state.editingCell &&
+        state.activeTab === 'transcript'
+      ) {
         const box = dom.transcriptScroll;
         const rowTop = targetRow.offsetTop;
         const rowBottom = rowTop + targetRow.offsetHeight;
@@ -1093,9 +1489,85 @@
     }
   }
 
+  function clearSearchHitHighlight() {
+    if (state.searchHitRowIndex < 0) return;
+    const prevEl = dom.transcriptRows.children[state.searchHitRowIndex];
+    if (prevEl) prevEl.classList.remove('is-search-hit');
+    state.searchHitRowIndex = -1;
+  }
+
+  function applySearchJump(match, searchQuery) {
+    const note = state.note;
+    if (!note || !match || !searchQuery) return;
+    const noteId = note.id;
+
+    if (match.field === 'memo') {
+      setActiveTab('memo');
+      window.requestAnimationFrame(() => {
+        if (!state.note || state.currentId !== noteId) return;
+        const val = dom.memoInput.value;
+        const idx = val.toLocaleLowerCase().indexOf(searchQuery.toLocaleLowerCase());
+        if (idx !== -1) {
+          dom.memoInput.setSelectionRange(idx, idx + searchQuery.length);
+          dom.memoInput.focus();
+        }
+      });
+      return;
+    }
+
+    if (match.field === 'line') {
+      setActiveTab('transcript');
+      const lines = note.lines;
+      let targetIdx = -1;
+
+      if (match.start !== null) {
+        targetIdx = lines.findIndex((l) => Math.abs(l.start - match.start) < 0.08);
+        if (targetIdx === -1) {
+          targetIdx = findRowIndexForPosition(match.start);
+        }
+      }
+      if (targetIdx === -1) {
+        const lowerQ = searchQuery.toLocaleLowerCase();
+        targetIdx = lines.findIndex(
+          (l) =>
+            l.body.toLocaleLowerCase().includes(lowerQ) ||
+            l.speaker.toLocaleLowerCase().includes(lowerQ)
+        );
+      }
+
+      const targetTime =
+        match.start !== null
+          ? match.start
+          : targetIdx >= 0 && lines[targetIdx]
+            ? lines[targetIdx].start
+            : null;
+
+      // 자동 재생 없이 해당 시각으로 탐색
+      if (targetTime !== null && !isRecordingCurrentNote() && note.duration > 0) {
+        state.playPos = UX.clamp(targetTime, 0, note.duration);
+        renderClockAndBookmarkButton();
+        scheduleWaveDraw();
+        syncCurrentTranscriptRow(false);
+      }
+
+      if (targetIdx >= 0) {
+        clearSearchHitHighlight();
+        state.searchHitRowIndex = targetIdx;
+        window.requestAnimationFrame(() => {
+          if (!state.note || state.currentId !== noteId) return;
+          const rowEl = dom.transcriptRows.children[targetIdx];
+          if (rowEl) {
+            rowEl.classList.add('is-search-hit');
+            UX.scrollElementIntoCenter(dom.transcriptScroll, rowEl);
+          }
+        });
+      }
+    }
+  }
+
   function autoResizeTextarea(textarea) {
     textarea.style.height = 'auto';
-    textarea.style.height = Math.max(28, textarea.scrollHeight) + 'px';
+    textarea.style.height = Math.max(30, textarea.scrollHeight) + 'px';
   }
 
   function startCellEdit(rowIndex, field) {
@@ -1190,7 +1662,7 @@
     });
 
     editor.addEventListener('keydown', (e) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         closeCellEdit(false);
@@ -1236,14 +1708,9 @@
       }
     }
 
-    // 숨겨진 검색 필터 행 건너뛰기
-    while (nextRow >= 0 && nextRow < total) {
-      const rowEl = dom.transcriptRows.children[nextRow];
-      if (rowEl && !rowEl.hidden) {
-        startCellEdit(nextRow, nextField);
-        return;
-      }
-      nextRow += dir > 0 ? 1 : -1;
+    if (nextRow >= 0 && nextRow < total) {
+      startCellEdit(nextRow, nextField);
+      return;
     }
 
     closeCellEdit(false);
@@ -1262,7 +1729,7 @@
     }
 
     if (!silent && state.findQuery.trim()) {
-      applyTranscriptFilter();
+      applyTranscriptFind({ preserveIndex: true });
     }
   }
 
@@ -1272,7 +1739,11 @@
   function renderMemo() {
     const note = state.note;
     if (!note) return;
-    if (document.activeElement !== dom.memoInput && !hasInFlightSave('memo:' + note.id)) {
+    if (
+      document.activeElement !== dom.memoInput &&
+      !state.memoComposing &&
+      !hasInFlightSave('memo:' + note.id)
+    ) {
       dom.memoInput.value = note.memo;
     }
     dom.memoStatus.textContent = '입력 즉시 자동 저장됩니다.';
@@ -1321,17 +1792,6 @@
     }
 
     dom.highlightsList.appendChild(frag);
-  }
-
-  function createCloseIconSvg() {
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('class', 'ui-icon');
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', 'M7 7l10 10M17 7L7 17');
-    svg.appendChild(path);
-    return svg;
   }
 
   function renderBookmarks() {
@@ -1393,6 +1853,9 @@
   }
 
   function setActiveTab(tabName) {
+    if (state.activeTab !== tabName) {
+      closeCellEdit(true);
+    }
     state.activeTab = tabName;
 
     for (const btn of dom.tabButtons) {
@@ -1416,22 +1879,6 @@
   /* ===========================
      파형 & 실시간 레벨 캔버스 렌더링
      =========================== */
-  function drawRoundedBar(ctx, x, y, w, h, r) {
-    const radius = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + radius, y);
-    ctx.lineTo(x + w - radius, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-    ctx.lineTo(x + w, y + h - radius);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-    ctx.lineTo(x + radius, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
-    ctx.lineTo(x, y + radius);
-    ctx.quadraticCurveTo(x, y, x + radius, y);
-    ctx.closePath();
-    ctx.fill();
-  }
-
   function scheduleWaveDraw() {
     if (state.waveRaf) return;
     state.waveRaf = window.requestAnimationFrame(() => {
@@ -1465,13 +1912,21 @@
     if (!note) return;
 
     const recording = isRecordingCurrentNote();
-    const peaks = recording ? state.live.peaks : note.peaks;
+    const fallbackLivePeaks =
+      note.peaks.length === 0 && state.live.id === note.id ? state.live.peaks : [];
+    const peaks = recording
+      ? state.live.peaks
+      : note.peaks.length > 0
+        ? note.peaks
+        : fallbackLivePeaks;
     const duration = recording ? Math.max(state.live.elapsed, 0.001) : note.duration;
     const pos = recording
       ? state.live.elapsed
-      : (state.scrubbing ? state.scrubPos : state.playPos);
+      : state.scrubbing
+        ? state.scrubPos
+        : state.playPos;
 
-    const playheadX = duration > 0 ? clamp((pos / duration) * w, 0, w) : 0;
+    const playheadX = duration > 0 ? UX.clamp((pos / duration) * w, 0, w) : 0;
     const step = 5;
     const barW = 3;
     const count = Math.max(1, Math.floor(w / step));
@@ -1480,7 +1935,7 @@
     if (n === 0) {
       ctx.fillStyle = '#33545C';
       for (let i = 0; i < count; i++) {
-        drawRoundedBar(ctx, i * step, (h - 3) / 2, barW, 3, 1.5);
+        UX.drawRoundedBar(ctx, i * step, (h - 3) / 2, barW, 3, 1.5);
       }
     } else {
       for (let i = 0; i < count; i++) {
@@ -1494,18 +1949,18 @@
         const x = i * step;
 
         if (recording) {
-          ctx.fillStyle = i >= count - 3 ? '#95EED4' : '#6EE0BE';
+          ctx.fillStyle = i >= count - 3 ? '#98F0D6' : '#6EE0BE';
         } else {
           ctx.fillStyle = x <= playheadX ? '#6EE0BE' : '#4E7078';
         }
-        drawRoundedBar(ctx, x, (h - barH) / 2, barW, barH, 1.5);
+        UX.drawRoundedBar(ctx, x, (h - barH) / 2, barW, barH, 1.5);
       }
     }
 
     // 책갈피 마커 (포인트 코랄)
     if (duration > 0 && note.marks.length > 0) {
       for (const m of note.marks) {
-        const mx = clamp((m / duration) * (w - 2) + 1, 1, w - 1);
+        const mx = UX.clamp((m / duration) * (w - 2) + 1, 1, w - 1);
         ctx.fillStyle = '#F06A54';
         ctx.fillRect(mx - 1, 0, 2, h);
         ctx.beginPath();
@@ -1519,17 +1974,17 @@
 
     // 호버 위치 가이드
     if (!recording && duration > 0 && state.hoverPos !== null) {
-      const hx = clamp(state.hoverX, 0, w);
+      const hx = UX.clamp(state.hoverX, 0, w);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.fillRect(hx - 0.5, 0, 1, h);
     }
 
     // 재생 커서
     if (duration > 0 || recording) {
-      const px = clamp(playheadX, 1, w - 1);
+      const px = UX.clamp(playheadX, 1, w - 1);
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(px - 1, 0, 2, h);
-      drawRoundedBar(ctx, px - 2.5, 0, 5, 4, 2);
+      UX.drawRoundedBar(ctx, px - 2.5, 0, 5, 4, 2);
     }
   }
 
@@ -1537,47 +1992,15 @@
     if (state.meterRaf) return;
     state.meterRaf = window.requestAnimationFrame(() => {
       state.meterRaf = 0;
-      drawLiveMeter();
+      UX.drawSegmentedMeter(dom.meterCanvas, {
+        width: 92,
+        height: 14,
+        segments: 16,
+        gap: 2,
+        level: state.activity.paused ? 0 : state.live.level,
+        active: !state.activity.paused,
+      });
     });
-  }
-
-  function drawLiveMeter() {
-    const canvas = dom.meterCanvas;
-    const dpr = window.devicePixelRatio || 1;
-    const w = 92;
-    const h = 14;
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const segments = 16;
-    const gap = 2;
-    const segW = (w - gap * (segments - 1)) / segments;
-    const level = state.activity.paused ? 0 : state.live.level;
-    const lit = Math.round((clamp(level, 0, 255) / 255) * segments);
-
-    for (let i = 0; i < segments; i++) {
-      const x = i * (segW + gap);
-      if (i < lit) {
-        if (i >= 14) {
-          ctx.fillStyle = '#F06A54';
-        } else if (i >= 11) {
-          ctx.fillStyle = '#F2C56B';
-        } else {
-          ctx.fillStyle = '#6EE0BE';
-        }
-      } else {
-        ctx.fillStyle = '#2A4E56';
-      }
-      drawRoundedBar(ctx, x, 2, segW, h - 4, 1.5);
-    }
   }
 
   /* ===========================
@@ -1589,6 +2012,9 @@
     state.model = data.model === 'base' ? 'base' : 'small';
     const rawLang = data.lang != null ? String(data.lang) : 'ko';
     state.lang = Object.prototype.hasOwnProperty.call(LANG_LABELS, rawLang) ? rawLang : 'ko';
+    state.speed = UX.normalizeSpeed(data.speed != null ? data.speed : 1);
+    dom.playSpeed.value = String(state.speed);
+
     state.update = {
       state: (data.update && data.update.state) || 'idle',
       message: (data.update && data.update.message) || '',
@@ -1598,6 +2024,7 @@
     renderHomeOptions();
     renderUpdateStatus();
     renderActivityBanner();
+    scheduleProbeMeterDraw();
   }
 
   function applyDeviceList(devices) {
@@ -1610,6 +2037,9 @@
     const stillExists = state.devices.some((d) => d.index === state.selectedDeviceIndex);
     if (!stillExists) {
       state.selectedDeviceIndex = state.devices.length > 0 ? state.devices[0].index : null;
+      if (!state.probe.active) {
+        state.probe.message = '';
+      }
     }
 
     renderDevices();
@@ -1623,6 +2053,9 @@
           created: r.created != null ? String(r.created) : '',
           state: r.state != null ? String(r.state) : 'done',
           duration: Math.max(0, Number(r.duration) || 0),
+          pinned: Boolean(r.pinned),
+          markCount: Math.max(0, Number(r.markCount) || 0),
+          match: normalizeMatch(r.match),
         }))
       : [];
     renderNoteList();
@@ -1670,8 +2103,22 @@
   async function selectNote(id, options = {}) {
     if (!id || !state.bridgeReady) return;
     const force = Boolean(options.force);
+    const match = options.match || null;
+    const searchQuery = options.searchQuery || '';
+
+    // 홈을 벗어나면 입력 테스트 자동 중단
+    stopProbeIfActive(!options.skipProbeStop);
+
     if (!force && state.currentId === id && state.note && state.note.id === id) {
       renderView();
+      if (match && searchQuery) {
+        // 재생 중 같은 노트를 검색해 재선택하면 정지가 끝난 뒤 같은 노트일 때만 이동
+        if (state.playback.playing) {
+          await haltIfPlaying();
+          if (state.currentId !== id || !state.note || state.note.id !== id) return;
+        }
+        applySearchJump(match, searchQuery);
+      }
       return;
     }
 
@@ -1683,9 +2130,15 @@
     state.currentId = id;
     state.playPos = 0;
     state.currentRowIndex = -1;
+    state.showingPreservedId = null;
     state.findQuery = '';
+    state.findMatches = [];
+    state.findMatchPos = -1;
+    state.searchHitRowIndex = -1;
     dom.findInput.value = '';
     dom.btnFindClear.hidden = true;
+    dom.btnFindPrev.hidden = true;
+    dom.btnFindNext.hidden = true;
     dom.findCount.hidden = true;
     state.tempStatus = '';
     state.hintFeedback = '';
@@ -1695,7 +2148,20 @@
       const raw = await apiCall('get', { id });
       if (seq !== state.getSeq || state.currentId !== id) return;
 
-      state.note = normalizeNote(raw);
+      const fresh = normalizeNote(raw);
+      // 진행 중인 전사 초기 구간에서 이전/미리보기 전사 보존
+      if (
+        (fresh.state === 'run' || fresh.state === 'decode') &&
+        fresh.lines.length === 0 &&
+        state.lineCache.has(id)
+      ) {
+        fresh.lines = state.lineCache.get(id).map((l) => ({ ...l }));
+        state.showingPreservedId = id;
+      } else if (fresh.lines.length > 0) {
+        state.lineCache.set(id, fresh.lines.map((l) => ({ ...l })));
+      }
+
+      state.note = fresh;
       setActiveTab('transcript');
       renderDetailHeaderAndMeta();
       renderMemo();
@@ -1703,6 +2169,10 @@
       renderHighlights();
       renderBookmarks();
       renderView();
+
+      if (match && searchQuery) {
+        applySearchJump(match, searchQuery);
+      }
     } catch (err) {
       if (seq === state.getSeq) {
         showToast(formatError(err, '노트를 열지 못했습니다.'), true);
@@ -1718,7 +2188,8 @@
     }
 
     state.noteRefreshBusy = true;
-    const seq = ++state.getSeq;
+    // 갱신 요청은 새 노트를 여는 중인 요청을 무효화하지 않는다. 갱신끼리는 noteRefreshBusy로 직렬화한다.
+    const seq = state.getSeq;
 
     try {
       const raw = await apiCall('get', { id });
@@ -1727,12 +2198,39 @@
       const fresh = normalizeNote(raw);
       const prev = state.note;
 
-      // 입력 중인 제목·메모 보호
-      if (document.activeElement === dom.noteTitle || hasInFlightSave('title:' + id)) {
+      // 입력 중인 제목·메모 보호 (녹음·전사 중 내용 유실 방지)
+      if (
+        document.activeElement === dom.noteTitle ||
+        state.titleComposing ||
+        hasInFlightSave('title:' + id)
+      ) {
         fresh.title = dom.noteTitle.value.trim() || '제목 없는 기록';
       }
-      if (document.activeElement === dom.memoInput || hasInFlightSave('memo:' + id)) {
+      if (
+        document.activeElement === dom.memoInput ||
+        state.memoComposing ||
+        hasInFlightSave('memo:' + id)
+      ) {
         fresh.memo = dom.memoInput.value;
+      }
+
+      // 녹음 종료 직후 또는 다시 전사 초기 구간에서 이전/미리보기 문장 보존
+      if ((fresh.state === 'run' || fresh.state === 'decode') && fresh.lines.length === 0) {
+        const fallbackLines =
+          prev && prev.id === id && prev.lines.length > 0
+            ? prev.lines
+            : state.lineCache.get(id);
+        if (fallbackLines && fallbackLines.length > 0) {
+          fresh.lines = fallbackLines.map((l) => ({ ...l }));
+          state.showingPreservedId = id;
+        }
+      } else {
+        if (state.showingPreservedId === id) {
+          state.showingPreservedId = null;
+        }
+        if (fresh.lines.length > 0) {
+          state.lineCache.set(id, fresh.lines.map((l) => ({ ...l })));
+        }
       }
 
       // 전송 중인 전사문 줄 값 보호
@@ -1757,16 +2255,19 @@
 
       state.note = fresh;
       if (!isRecordingCurrentNote()) {
-        state.playPos = clamp(state.playPos, 0, fresh.duration);
+        state.playPos = UX.clamp(state.playPos, 0, fresh.duration);
       }
 
       renderDetailHeaderAndMeta();
-      if (document.activeElement !== dom.memoInput && !hasInFlightSave('memo:' + id)) {
+      if (
+        document.activeElement !== dom.memoInput &&
+        !state.memoComposing &&
+        !hasInFlightSave('memo:' + id)
+      ) {
         dom.memoInput.value = fresh.memo;
       }
 
       if (state.editingCell && state.editingCell.id === id && sameStructure) {
-        // 현재 편집 중인 셀을 보존하고 나머지 행만 조용히 갱신
         const query = state.findQuery.trim();
         for (let i = 0; i < fresh.lines.length; i++) {
           const rowEl = dom.transcriptRows.children[i];
@@ -1815,6 +2316,8 @@
     state.note = null;
     state.playPos = 0;
     state.currentRowIndex = -1;
+    state.showingPreservedId = null;
+    state.searchHitRowIndex = -1;
     renderView();
   }
 
@@ -1837,6 +2340,23 @@
         break;
       }
 
+      case 'probe': {
+        state.probe.eventSeq = state.probe.callSeq;
+        state.probe.active = Boolean(ev.active);
+        state.probe.starting = false;
+        state.probe.stopping = false;
+        state.probe.level = state.probe.active
+          ? UX.clamp(Math.round(Number(ev.level) || 0), 0, 255)
+          : 0;
+        state.probe.remaining = state.probe.active
+          ? UX.clamp(Math.round(Number(ev.remaining) || 0), 0, 5)
+          : 0;
+        state.probe.message = ev.message != null ? String(ev.message) : '';
+        renderDeviceTipAndActions();
+        scheduleProbeMeterDraw();
+        break;
+      }
+
       case 'activity': {
         const prev = { ...state.activity };
         const nextId = ev.id ? String(ev.id) : null;
@@ -1854,6 +2374,13 @@
         if (nextRecording && (!prev.recording || prev.id !== nextId)) {
           state.live = { id: nextId, elapsed: 0, level: 0, peaks: [] };
           state.stopping = false;
+          if (state.probe.active || state.probe.starting) {
+            state.probe.active = false;
+            state.probe.starting = false;
+            state.probe.level = 0;
+            state.probe.remaining = 0;
+            scheduleProbeMeterDraw();
+          }
         }
         if (prev.recording && !nextRecording) {
           state.stopping = false;
@@ -1891,12 +2418,22 @@
         const targetId = ev.id ? String(ev.id) : null;
         if (!targetId || targetId !== state.currentId || !state.note || !ev.line) return;
 
+        // 보존 중이던 이전 문장이 있었다면 새 전사 스트림 시작 시 교체
+        if (state.showingPreservedId === targetId) {
+          state.showingPreservedId = null;
+          state.note.lines = [];
+          dom.transcriptRows.textContent = '';
+          state.currentRowIndex = -1;
+          renderTranscriptHint();
+        }
+
         const line = normalizeLine(ev.line);
         const lines = state.note.lines;
         const existingIdx = lines.findIndex((l) => Math.abs(l.start - line.start) < 1e-6);
 
         if (existingIdx !== -1) {
           lines[existingIdx] = line;
+          state.lineCache.set(targetId, lines.map((l) => ({ ...l })));
           const rowEl = dom.transcriptRows.children[existingIdx];
           if (rowEl && (!state.editingCell || state.editingCell.index !== existingIdx)) {
             const q = state.findQuery.trim();
@@ -1905,33 +2442,45 @@
             if (sp) renderCellDisplay(sp, 'speaker', line.speaker, q);
             if (bd) renderCellDisplay(bd, 'body', line.body, q);
           }
-          if (state.findQuery.trim()) applyTranscriptFilter();
+          if (state.findQuery.trim()) applyTranscriptFind({ preserveIndex: true });
           return;
         }
 
         const box = dom.transcriptScroll;
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 84;
 
-        // 일반 실시간 미리보기는 시간순 추가이므로 O(1) append 처리
         if (lines.length === 0 || lines[lines.length - 1].start <= line.start) {
           const newIndex = lines.length;
+          const findQuery = state.findQuery.trim();
           lines.push(line);
+          state.lineCache.set(targetId, lines.map((l) => ({ ...l })));
           const rowEl = createTranscriptRow(
             line,
             newIndex,
             isTranscriptEditable(),
-            state.findQuery.trim()
+            findQuery
           );
           dom.transcriptRows.appendChild(rowEl);
-          applyTranscriptFilter();
+          // 새 행을 이미 생성했으므로 검색어가 비어 있으면 전체 찾기 순회 대신 빈 상태만 갱신
+          if (findQuery) {
+            applyTranscriptFind({ preserveIndex: true });
+          } else {
+            updateTranscriptEmptyState();
+          }
           dom.btnCopy.disabled = false;
 
-          if (nearBottom && !state.playback.playing && !state.editingCell && !state.findQuery.trim()) {
+          if (
+            nearBottom &&
+            !state.playback.playing &&
+            !state.editingCell &&
+            !findQuery
+          ) {
             box.scrollTop = box.scrollHeight;
           }
         } else {
           lines.push(line);
           lines.sort((a, b) => a.start - b.start);
+          state.lineCache.set(targetId, lines.map((l) => ({ ...l })));
           renderTranscriptRows(true);
           dom.btnCopy.disabled = false;
         }
@@ -1941,7 +2490,7 @@
       case 'meter': {
         const targetId = ev.id ? String(ev.id) : null;
         const elapsed = Math.max(0, Number(ev.elapsed) || 0);
-        const level = clamp(Math.round(Number(ev.level) || 0), 0, 255);
+        const level = UX.clamp(Math.round(Number(ev.level) || 0), 0, 255);
 
         if (state.live.id !== targetId) {
           state.live = { id: targetId, elapsed, level, peaks: [] };
@@ -1965,17 +2514,24 @@
         const targetId = ev.id ? String(ev.id) : null;
         const position = Math.max(0, Number(ev.position) || 0);
         const playing = Boolean(ev.playing);
+        const playbackChanged =
+          state.playback.playing !== playing || state.playback.id !== targetId;
 
         state.playback = { id: targetId, position, playing };
 
         if (state.note && targetId === state.currentId && !isRecordingCurrentNote()) {
           if (!state.scrubbing) {
-            state.playPos = clamp(position, 0, state.note.duration);
+            state.playPos = UX.clamp(position, 0, state.note.duration);
           }
-          renderDetailControls();
+          // 재생 여부나 대상 노트가 바뀔 때만 전체 컨트롤을 갱신해 매 틱 tabIndex 재설정 지연 방지
+          if (playbackChanged) {
+            renderDetailControls();
+          } else {
+            renderClockAndBookmarkButton();
+          }
           scheduleWaveDraw();
           syncCurrentTranscriptRow(playing);
-        } else if (state.note) {
+        } else if (state.note && playbackChanged) {
           renderDetailControls();
         }
         break;
@@ -1989,9 +2545,8 @@
       case 'open': {
         if (ev.id) {
           const id = String(ev.id);
-          if (!state.notes.some((n) => n.id === id)) {
-            refreshList();
-          }
+          resetSidebarSearchAndFilter();
+          refreshList();
           selectNote(id);
         }
         break;
@@ -2016,7 +2571,14 @@
   }
 
   async function handleRefreshDevices() {
-    if (state.activity.recording) return;
+    if (
+      state.activity.recording ||
+      state.probe.active ||
+      state.probe.starting ||
+      state.probe.stopping
+    ) {
+      return;
+    }
     dom.btnRefreshDevices.disabled = true;
     try {
       const devices = await apiCall('devices');
@@ -2028,12 +2590,66 @@
     }
   }
 
+  async function handleToggleProbe() {
+    if (!state.bridgeReady || state.activity.recording) return;
+
+    if (state.probe.active) {
+      if (state.probe.stopping) return;
+      state.probe.stopping = true;
+      renderProbeControls();
+      try {
+        await apiCall('probeStop');
+      } catch (err) {
+        state.probe.active = false;
+        state.probe.level = 0;
+        state.probe.remaining = 0;
+        showToast(formatError(err, '입력 테스트를 중지하지 못했습니다.'), true);
+      } finally {
+        state.probe.stopping = false;
+        renderDeviceTipAndActions();
+        scheduleProbeMeterDraw();
+      }
+      return;
+    }
+
+    const dev = getSelectedDevice();
+    if (!dev || state.probe.starting) return;
+
+    const seq = ++state.probe.callSeq;
+    state.probe.starting = true;
+    state.probe.level = 0;
+    state.probe.remaining = 5;
+    state.probe.message = '입력 소리를 확인하는 중…';
+    renderDeviceTipAndActions();
+    scheduleProbeMeterDraw();
+
+    try {
+      await apiCall('probe', { device: dev.index });
+      if (state.probe.callSeq === seq && state.probe.eventSeq < seq) {
+        state.probe.active = true;
+      }
+    } catch (err) {
+      if (state.probe.callSeq === seq) {
+        state.probe.active = false;
+        state.probe.level = 0;
+        state.probe.remaining = 0;
+        state.probe.message = formatError(err, '입력 테스트를 시작하지 못했습니다.');
+        showToast(state.probe.message, true);
+      }
+    } finally {
+      state.probe.starting = false;
+      renderDeviceTipAndActions();
+      scheduleProbeMeterDraw();
+    }
+  }
+
   async function handleStartRecord() {
     const dev = getSelectedDevice();
     if (!dev || state.activity.id) return;
 
     dom.btnRecord.disabled = true;
     try {
+      // 백엔드가 녹음 시작 시 진행 중인 입력 테스트를 자동 중단함
       const newId = await apiCall('record', {
         device: dev.index,
         model: state.model,
@@ -2041,13 +2657,18 @@
       });
       if (newId) {
         const idStr = String(newId);
-        clearSidebarSearchSilently();
+        state.probe.active = false;
+        state.probe.starting = false;
+        state.probe.stopping = false;
+        state.probe.level = 0;
+        state.probe.remaining = 0;
+        resetSidebarSearchAndFilter();
         if (state.live.id !== idStr) {
           state.live = { id: idStr, elapsed: 0, level: 0, peaks: [] };
         }
         state.stopping = false;
         await refreshList();
-        await selectNote(idStr, { force: true });
+        await selectNote(idStr, { force: true, skipProbeStop: true });
       }
     } catch (err) {
       showToast(formatError(err, '녹음을 시작하지 못했습니다.'), true);
@@ -2063,7 +2684,7 @@
         lang: state.lang,
       });
       if (firstId) {
-        clearSidebarSearchSilently();
+        resetSidebarSearchAndFilter();
         await refreshList();
         await selectNote(String(firstId));
       }
@@ -2088,7 +2709,7 @@
         lang: state.lang,
       });
       if (firstId) {
-        clearSidebarSearchSilently();
+        resetSidebarSearchAndFilter();
         await refreshList();
         await selectNote(String(firstId));
       }
@@ -2097,11 +2718,58 @@
     }
   }
 
-  function clearSidebarSearchSilently() {
-    if (!state.query) return;
-    state.query = '';
-    dom.sidebarSearch.value = '';
-    dom.btnSearchClear.hidden = true;
+  async function handleTogglePin() {
+    const note = state.note;
+    if (!note || !state.bridgeReady || state.pinSaving) return;
+
+    const targetId = note.id;
+    const nextPinned = !Boolean(note.pinned);
+    state.pinSaving = true;
+    renderPinButton();
+
+    try {
+      const confirmed = await apiCall('pin', { id: targetId, pinned: nextPinned });
+      const finalPinned = typeof confirmed === 'boolean' ? confirmed : nextPinned;
+      if (state.note && state.note.id === targetId) {
+        state.note.pinned = finalPinned;
+        renderPinButton();
+        setTempStatus(finalPinned ? '목록 상단에 고정됨' : '고정 해제됨');
+      }
+      const listItem = state.notes.find((n) => n.id === targetId);
+      if (listItem) {
+        listItem.pinned = finalPinned;
+        renderNoteList();
+      }
+      await refreshList();
+    } catch (err) {
+      showToast(formatError(err, '고정 상태를 변경하지 못했습니다.'), true);
+    } finally {
+      state.pinSaving = false;
+      renderPinButton();
+    }
+  }
+
+  async function handleSpeedChange() {
+    if (!state.bridgeReady || state.activity.recording || state.speedSaving) return;
+
+    const prevSpeed = state.speed;
+    const nextSpeed = UX.normalizeSpeed(dom.playSpeed.value);
+    state.speedSaving = true;
+    renderDetailControls();
+
+    try {
+      // 재생 중 배속 변경 시 재생 재개는 엔진이 처리하므로 play를 중복 호출하지 않음
+      const confirmed = await apiCall('speed', { speed: nextSpeed });
+      state.speed = UX.normalizeSpeed(confirmed != null ? confirmed : nextSpeed);
+      dom.playSpeed.value = String(state.speed);
+    } catch (err) {
+      state.speed = prevSpeed;
+      dom.playSpeed.value = String(prevSpeed);
+      showToast(formatError(err, '재생 배속을 변경하지 못했습니다.'), true);
+    } finally {
+      state.speedSaving = false;
+      renderDetailControls();
+    }
   }
 
   async function handleTogglePlay() {
@@ -2126,7 +2794,7 @@
     const note = state.note;
     if (!note || note.duration <= 0 || state.activity.recording) return;
 
-    const target = clamp(position, 0, note.duration);
+    const target = UX.clamp(position, 0, note.duration);
     state.playPos = target;
     renderClockAndBookmarkButton();
     scheduleWaveDraw();
@@ -2141,18 +2809,43 @@
 
   async function seekPosition(position, forcePlay) {
     const note = state.note;
-    if (!note || note.duration <= 0 || isRecordingCurrentNote() || state.activity.recording) return;
+    if (
+      !note ||
+      note.duration <= 0 ||
+      isRecordingCurrentNote() ||
+      state.activity.recording
+    ) {
+      return;
+    }
 
-    const target = clamp(position, 0, note.duration);
+    const target = UX.clamp(position, 0, note.duration);
+    const wasPlaying = Boolean(state.playback.playing && state.playback.id === note.id);
+    const shouldPlay = forcePlay || wasPlaying;
+
+    if (shouldPlay && target >= note.duration - 0.05 && !forcePlay) {
+      await haltIfPlaying();
+      state.playPos = note.duration;
+      renderClockAndBookmarkButton();
+      scheduleWaveDraw();
+      syncCurrentTranscriptRow(false);
+      return;
+    }
+
     state.playPos = target;
     renderClockAndBookmarkButton();
     scheduleWaveDraw();
     syncCurrentTranscriptRow(false);
 
-    const shouldPlay = forcePlay || (state.playback.playing && state.playback.id === note.id);
     if (shouldPlay) {
       await playAt(target);
     }
+  }
+
+  async function stepPlayback(deltaSeconds) {
+    if (!state.note || state.note.duration <= 0 || isRecordingCurrentNote() || state.activity.recording) {
+      return;
+    }
+    await seekPosition(state.playPos + deltaSeconds, false);
   }
 
   async function handleTogglePauseRecording() {
@@ -2209,7 +2902,9 @@
     const rawPos =
       typeof explicitPosition === 'number'
         ? explicitPosition
-        : (recording ? state.live.elapsed : state.playPos);
+        : recording
+          ? state.live.elapsed
+          : state.playPos;
     const pos = round2(rawPos);
 
     try {
@@ -2223,12 +2918,19 @@
           .sort((a, b) => a - b);
       }
 
+      // 목록의 책갈피 수 즉시 반영 후 동기화
+      const listItem = state.notes.find((n) => n.id === note.id);
+      if (listItem) {
+        listItem.markCount = state.note.marks.length;
+        renderNoteList();
+      }
+
       renderClockAndBookmarkButton();
       renderTabBadges();
       renderBookmarks();
       scheduleWaveDraw();
 
-      // 책갈피 변화가 핵심 구간 점수에 반영될 수 있으므로 비녹음 시 조용히 갱신
+      refreshList();
       if (!recording) {
         refreshCurrentNote(note.id);
       }
@@ -2242,7 +2944,7 @@
     if (!note || note.lines.length === 0) return;
     try {
       await apiCall('copy', { id: note.id });
-      setHintFeedback('전사문을 클립보드에 복사했습니다.');
+      setHintFeedback('가리지 않은 전사문 원문을 클립보드에 복사했습니다.');
     } catch (err) {
       showToast(formatError(err, '전사문을 복사하지 못했습니다.'), true);
     }
@@ -2266,7 +2968,7 @@
       const saved = await apiCall('export', { id: note.id, kind });
       if (saved === true) {
         setTempStatus('저장 완료');
-        showToast('파일 내보내기를 완료했습니다.');
+        showToast('원문 파일 내보내기를 완료했습니다.');
       }
     } catch (err) {
       showToast(formatError(err, '파일을 내보내지 못했습니다.'), true);
@@ -2296,44 +2998,68 @@
     }
   }
 
-  async function handleRetry() {
+  function openRetryDialog() {
     closeAllMenus();
+    closeCellEdit(true);
     const note = state.note;
     if (!note || note.duration <= 0 || state.activity.id) return;
 
-    const modelText = MODEL_LABELS[state.model] || state.model;
-    const langText = LANG_LABELS[state.lang] != null ? LANG_LABELS[state.lang] : state.lang;
-    const ok = window.confirm(
-      `새 기록 화면의 설정(${modelText}, ${langText})으로 다시 전사할까요?\n완료되면 직접 수정한 문장과 화자가 교체됩니다. 메모와 책갈피는 유지됩니다.`
-    );
-    if (!ok) return;
+    state.dialogTargetId = note.id;
+    const curLang = Object.prototype.hasOwnProperty.call(LANG_LABELS, note.lang) ? note.lang : 'ko';
+    const curModel = note.model === 'base' ? 'base' : 'small';
 
+    dom.retryLang.value = curLang;
+    dom.retryModel.value = curModel;
+    dom.retryCurrentMeta.textContent =
+      '현재 노트 설정: ' +
+      (LANG_LABELS[curLang] || curLang) +
+      ' · ' +
+      (MODEL_LABELS[curModel] || curModel);
+
+    if (typeof dom.retryDialog.showModal === 'function') {
+      dom.retryDialog.showModal();
+      dom.retryLang.focus();
+    } else {
+      executeRetry(note.id, curModel, curLang);
+    }
+  }
+
+  async function executeRetry(targetId, model, lang) {
+    if (!targetId || state.activity.id) return;
+    if (state.note && state.note.id === targetId && state.note.lines.length > 0) {
+      state.lineCache.set(targetId, state.note.lines.map((l) => ({ ...l })));
+    }
     await haltIfPlaying();
     try {
-      await apiCall('retry', {
-        id: note.id,
-        model: state.model,
-        lang: state.lang,
-      });
+      await apiCall('retry', { id: targetId, model, lang });
     } catch (err) {
       showToast(formatError(err, '다시 전사를 시작하지 못했습니다.'), true);
     }
   }
 
-  async function handleDelete() {
+  function openDeleteDialog() {
     closeAllMenus();
+    closeCellEdit(true);
     const note = state.note;
     if (!note || note.id === state.activity.id) return;
 
-    const ok = window.confirm(
-      '노트와 앱에 저장된 음성을 영구 삭제할까요?\n불러온 원본 파일은 유지됩니다.'
-    );
-    if (!ok) return;
+    state.dialogTargetId = note.id;
+    dom.deleteNoteName.textContent = note.title || '제목 없는 기록';
 
-    const targetId = note.id;
+    if (typeof dom.deleteDialog.showModal === 'function') {
+      dom.deleteDialog.showModal();
+      dom.btnDeleteCancel.focus();
+    } else {
+      executeDelete(note.id);
+    }
+  }
+
+  async function executeDelete(targetId) {
+    if (!targetId || targetId === state.activity.id) return;
     await haltIfPlaying();
     try {
       await apiCall('delete', { id: targetId });
+      state.lineCache.delete(targetId);
       if (state.currentId === targetId) {
         await goHome(true);
       }
@@ -2375,7 +3101,7 @@
   }
 
   /* ===========================
-     드롭다운 메뉴 관리
+     드롭다운 메뉴 및 대화상자 관리
      =========================== */
   function toggleMenu(menuEl, triggerBtn) {
     const willOpen = menuEl.hidden;
@@ -2393,6 +3119,44 @@
     dom.btnMore.setAttribute('aria-expanded', 'false');
   }
 
+  function bindDialogEvents() {
+    dom.btnRetryCancel.addEventListener('click', () => {
+      dom.retryDialog.close('cancel');
+    });
+
+    dom.retryDialogForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const targetId = state.dialogTargetId;
+      const chosenModel = dom.retryModel.value === 'base' ? 'base' : 'small';
+      const chosenLang = dom.retryLang.value;
+      dom.retryDialog.close('confirm');
+      executeRetry(targetId, chosenModel, chosenLang);
+    });
+
+    dom.retryDialog.addEventListener('click', (e) => {
+      if (e.target === dom.retryDialog) {
+        dom.retryDialog.close('cancel');
+      }
+    });
+
+    dom.btnDeleteCancel.addEventListener('click', () => {
+      dom.deleteDialog.close('cancel');
+    });
+
+    dom.deleteDialogForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const targetId = state.dialogTargetId;
+      dom.deleteDialog.close('confirm');
+      executeDelete(targetId);
+    });
+
+    dom.deleteDialog.addEventListener('click', (e) => {
+      if (e.target === dom.deleteDialog) {
+        dom.deleteDialog.close('cancel');
+      }
+    });
+  }
+
   /* ===========================
      파형 포인터 / 드래그 / 키보드 상호작용
      =========================== */
@@ -2400,13 +3164,13 @@
     const rect = dom.waveCanvas.getBoundingClientRect();
     const duration = state.note ? state.note.duration : 0;
     if (rect.width <= 0 || duration <= 0) return { x: 0, pos: 0 };
-    const relX = clamp(clientX - rect.left, 0, rect.width);
+    const relX = UX.clamp(clientX - rect.left, 0, rect.width);
     return { x: relX, pos: (relX / rect.width) * duration };
   }
 
   function updateWaveHoverTip(x, pos) {
     const rect = dom.waveCanvas.getBoundingClientRect();
-    const clampedX = clamp(x, 26, Math.max(26, rect.width - 26));
+    const clampedX = UX.clamp(x, 28, Math.max(28, rect.width - 28));
     dom.waveHoverTip.hidden = false;
     dom.waveHoverTip.textContent = stamp(pos);
     dom.waveHoverTip.style.left = clampedX + 'px';
@@ -2423,7 +3187,12 @@
 
     canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      if (!state.note || state.note.duration <= 0 || isRecordingCurrentNote() || state.activity.recording) {
+      if (
+        !state.note ||
+        state.note.duration <= 0 ||
+        isRecordingCurrentNote() ||
+        state.activity.recording
+      ) {
         return;
       }
       const { x, pos } = calcWavePosFromClientX(e.clientX);
@@ -2480,19 +3249,20 @@
       }
     });
 
+    // Space / 좌우 화살표 / B는 전역 상세 단축키가 waveCanvas에서 중복 없이 일괄 처리
     canvas.addEventListener('keydown', (e) => {
-      if (!state.note || state.note.duration <= 0 || isRecordingCurrentNote() || state.activity.recording) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (
+        !state.note ||
+        state.note.duration <= 0 ||
+        isRecordingCurrentNote() ||
+        state.activity.recording
+      ) {
         return;
       }
-      if (e.key === ' ' || e.key === 'Enter') {
+      if (e.key === 'Enter') {
         e.preventDefault();
         handleTogglePlay();
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        seekPosition(state.playPos - 5, false);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        seekPosition(state.playPos + 5, false);
       }
     });
   }
@@ -2577,17 +3347,42 @@
       }
     });
 
+    dom.sidebarSearch.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && state.query) {
+        e.preventDefault();
+        state.query = '';
+        dom.sidebarSearch.value = '';
+        dom.btnSearchClear.hidden = true;
+        refreshList();
+      }
+    });
+
     dom.btnSearchClear.addEventListener('click', () => {
-      clearSidebarSearchSilently();
+      state.query = '';
+      dom.sidebarSearch.value = '';
+      dom.btnSearchClear.hidden = true;
       dom.sidebarSearch.focus();
       refreshList();
     });
 
+    dom.noteFilters.addEventListener('click', (e) => {
+      const btn = e.target.closest('.filter-chip');
+      if (btn && btn.dataset.filter) {
+        setListFilter(btn.dataset.filter);
+      }
+    });
+
     dom.noteList.addEventListener('click', (e) => {
       const btn = e.target.closest('.note-item');
-      if (btn && btn.dataset.noteId) {
-        selectNote(btn.dataset.noteId);
-      }
+      if (!btn || !btn.dataset.noteId) return;
+      const id = btn.dataset.noteId;
+      const item = state.notes.find((n) => n.id === id);
+      const searchQuery = state.query.trim();
+      selectNote(id, {
+        match: searchQuery && item ? item.match : null,
+        searchQuery,
+      });
     });
 
     dom.btnActivity.addEventListener('click', () => {
@@ -2603,20 +3398,33 @@
     dom.selectLang.addEventListener('change', handleSettingsChange);
     dom.selectModel.addEventListener('change', handleSettingsChange);
     dom.selectDevice.addEventListener('change', () => {
+      if (state.probe.active || state.probe.starting) return;
       const idx = Number(dom.selectDevice.value);
       state.selectedDeviceIndex = Number.isFinite(idx) ? idx : null;
+      state.probe.message = '';
+      state.probe.level = 0;
       renderDeviceTipAndActions();
+      scheduleProbeMeterDraw();
     });
     dom.btnRefreshDevices.addEventListener('click', handleRefreshDevices);
+    dom.btnProbe.addEventListener('click', handleToggleProbe);
     dom.btnRecord.addEventListener('click', handleStartRecord);
     dom.btnPick.addEventListener('click', handlePickFiles);
 
-    // 상세 제목 (input 즉시 자동저장)
+    // 상세 제목 (input 즉시 자동저장 + 조합 보호)
+    dom.noteTitle.addEventListener('compositionstart', () => {
+      state.titleComposing = true;
+    });
+    dom.noteTitle.addEventListener('compositionend', () => {
+      state.titleComposing = false;
+    });
+
     dom.noteTitle.addEventListener('input', () => {
       if (!state.note || !state.currentId) return;
       const id = state.currentId;
       const savedTitle = dom.noteTitle.value.trim() || '제목 없는 기록';
       state.note.title = savedTitle;
+      dom.noteTitle.title = savedTitle;
       updateSidebarItemTitle(id, savedTitle);
       trackedSave('title:' + id, () => apiCall('save', { id, title: savedTitle }));
     });
@@ -2628,13 +3436,14 @@
       if (dom.noteTitle.value !== normalized) {
         dom.noteTitle.value = normalized;
         state.note.title = normalized;
+        dom.noteTitle.title = normalized;
         updateSidebarItemTitle(id, normalized);
         trackedSave('title:' + id, () => apiCall('save', { id, title: normalized }));
       }
     });
 
     dom.noteTitle.addEventListener('keydown', (e) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' || e.key === 'Escape') {
         e.preventDefault();
         dom.noteTitle.blur();
@@ -2642,6 +3451,7 @@
     });
 
     // 상세 액션 및 메뉴
+    dom.btnPin.addEventListener('click', handleTogglePin);
     dom.btnReview.addEventListener('click', handleReview);
     dom.btnExport.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2659,8 +3469,8 @@
       }
     });
 
-    dom.btnRetry.addEventListener('click', handleRetry);
-    dom.btnDelete.addEventListener('click', handleDelete);
+    dom.btnRetry.addEventListener('click', openRetryDialog);
+    dom.btnDelete.addEventListener('click', openDeleteDialog);
     dom.btnCancel.addEventListener('click', handleCancelTask);
 
     document.addEventListener('click', (e) => {
@@ -2670,13 +3480,17 @@
     });
 
     // 오디오 / 녹음 데크 버튼
+    dom.btnBack5.addEventListener('click', () => stepPlayback(-5));
     dom.btnPlay.addEventListener('click', handleTogglePlay);
+    dom.btnForward5.addEventListener('click', () => stepPlayback(5));
+    dom.playSpeed.addEventListener('change', handleSpeedChange);
     dom.btnMark.addEventListener('click', () => handleToggleBookmark());
     dom.btnPauseRec.addEventListener('click', handleTogglePauseRecording);
     dom.btnStopRec.addEventListener('click', handleStopRecording);
 
     bindWaveformEvents();
     bindDragAndDrop();
+    bindDialogEvents();
 
     // 탭 전환
     for (const tabBtn of dom.tabButtons) {
@@ -2685,16 +3499,32 @@
       });
     }
 
-    // 전사문 찾기 및 복사
+    // 전사문 찾기(Enter/Shift+Enter 순환, Esc 해제) 및 원문 복사
     dom.findInput.addEventListener('input', () => {
       state.findQuery = dom.findInput.value;
-      applyTranscriptFilter();
+      applyTranscriptFind();
     });
 
+    dom.findInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        stepTranscriptFind(e.shiftKey ? -1 : 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        if (state.findQuery) {
+          clearTranscriptFind();
+        } else {
+          dom.findInput.blur();
+        }
+      }
+    });
+
+    dom.btnFindPrev.addEventListener('click', () => stepTranscriptFind(-1));
+    dom.btnFindNext.addEventListener('click', () => stepTranscriptFind(1));
+
     dom.btnFindClear.addEventListener('click', () => {
-      state.findQuery = '';
-      dom.findInput.value = '';
-      applyTranscriptFilter();
+      clearTranscriptFind();
       dom.findInput.focus();
     });
 
@@ -2702,6 +3532,8 @@
 
     // 전사문 테이블 이벤트 위임 (시간 클릭 재생 / 화자·본문 편집)
     dom.transcriptRows.addEventListener('click', (e) => {
+      clearSearchHitHighlight();
+
       const tsBtn = e.target.closest('.ts-btn');
       if (tsBtn) {
         const row = tsBtn.closest('.transcript-row');
@@ -2716,7 +3548,6 @@
         return;
       }
 
-      // 텍스트 드래그 선택 중에는 편집 모드로 진입하지 않음
       const sel = window.getSelection();
       if (sel && sel.toString().length > 0) return;
 
@@ -2739,6 +3570,7 @@
     });
 
     dom.transcriptRows.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.target.closest('.cell-editor-input, .cell-editor-textarea')) return;
       if (e.key === 'Enter' || e.key === 'F2') {
         const cell = e.target.closest('.cell-speaker, .cell-body');
@@ -2751,7 +3583,14 @@
       }
     });
 
-    // 메모 (input 즉시 자동저장)
+    // 메모 (input 즉시 자동저장 + 조합 보호)
+    dom.memoInput.addEventListener('compositionstart', () => {
+      state.memoComposing = true;
+    });
+    dom.memoInput.addEventListener('compositionend', () => {
+      state.memoComposing = false;
+    });
+
     dom.memoInput.addEventListener('input', () => {
       if (!state.note || !state.currentId) return;
       const id = state.currentId;
@@ -2812,35 +3651,91 @@
       }
     });
 
-    // 전역 단축키 (Ctrl+O, Ctrl+N, Ctrl+F, Escape)
+    // 전역 단축키 (Ctrl+O, Ctrl+N, Ctrl+F, Escape, 상세 재생 Space/←/→/B)
     window.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (isAnyDialogOpen()) return;
+
       if (e.key === 'Escape') {
         if (!dom.menuExport.hidden || !dom.menuMore.hidden) {
           e.preventDefault();
           closeAllMenus();
+          return;
+        }
+        if (
+          state.currentId &&
+          state.note &&
+          !dom.viewDetail.hidden &&
+          state.activeTab === 'transcript' &&
+          !state.editingCell &&
+          state.findQuery
+        ) {
+          e.preventDefault();
+          clearTranscriptFind();
         }
         return;
       }
 
-      if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-      const code = e.code || '';
-      const key = (e.key || '').toLowerCase();
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const code = e.code || '';
+        const key = (e.key || '').toLowerCase();
 
-      if (code === 'KeyO' || key === 'o') {
+        if (code === 'KeyO' || key === 'o') {
+          e.preventDefault();
+          handlePickFiles();
+        } else if (code === 'KeyN' || key === 'n') {
+          e.preventDefault();
+          goHome(false);
+        } else if (code === 'KeyF' || key === 'f') {
+          e.preventDefault();
+          if (state.currentId && state.note) {
+            setActiveTab('transcript');
+            dom.findInput.focus();
+            dom.findInput.select();
+          } else {
+            dom.sidebarSearch.focus();
+            dom.sidebarSearch.select();
+          }
+        }
+        return;
+      }
+
+      // 상세 플레이어 단축키 (Space, ←, →, B)
+      if (!state.currentId || !state.note || dom.viewDetail.hidden) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!dom.menuExport.hidden || !dom.menuMore.hidden) return;
+      if (state.editingCell) return;
+      if (
+        UX.isShortcutBlockedTarget(e.target, dom.waveCanvas) ||
+        UX.isShortcutBlockedTarget(document.activeElement, dom.waveCanvas)
+      ) {
+        return;
+      }
+
+      const code = e.code || '';
+      const recording = isRecordingCurrentNote();
+      const canControlPlayback =
+        !recording && !state.activity.recording && state.note.duration > 0;
+
+      if (code === 'Space' && !e.shiftKey) {
+        if (!canControlPlayback) return;
         e.preventDefault();
-        handlePickFiles();
-      } else if (code === 'KeyN' || key === 'n') {
+        if (!e.repeat) {
+          handleTogglePlay();
+        }
+      } else if (e.key === 'ArrowLeft' && !e.shiftKey) {
+        if (!canControlPlayback) return;
         e.preventDefault();
-        goHome(false);
-      } else if (code === 'KeyF' || key === 'f') {
+        stepPlayback(-5);
+      } else if (e.key === 'ArrowRight' && !e.shiftKey) {
+        if (!canControlPlayback) return;
         e.preventDefault();
-        if (state.currentId && state.note) {
-          setActiveTab('transcript');
-          dom.findInput.focus();
-          dom.findInput.select();
-        } else {
-          dom.sidebarSearch.focus();
-          dom.sidebarSearch.select();
+        stepPlayback(5);
+      } else if (code === 'KeyB') {
+        if (!recording && state.note.duration <= 0) return;
+        e.preventDefault();
+        if (!e.repeat) {
+          handleToggleBookmark();
         }
       }
     });
@@ -2869,6 +3764,8 @@
   async function bootstrap() {
     bindUiEvents();
     setupResizeObserver();
+    renderFilterButtons();
+    scheduleProbeMeterDraw();
 
     if (
       !window.sori ||

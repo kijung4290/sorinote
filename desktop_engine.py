@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -41,8 +42,18 @@ class DesktopEngine(QWidget):
         self.send = send
         self.lib = Library(root)
         self.settings = QSettings(str(root / "options.ini"), QSettings.IniFormat)
+        try:
+            self.speed = self.settings.value("speed", 1., type=float)
+        except (TypeError, ValueError):
+            self.speed = 1.
+        if self.speed not in engine.SPEEDS:
+            self.speed = 1.
         self.audio = None
         self.devices = {}
+        self.probe = None
+        self.watch = QTimer(self)
+        self.watch.timeout.connect(self.check_input)
+        self.last_input = 0
         self.pending = deque()
         self.active = self.capture = self.job = self.player = self.key = None
         self.reviewing = False
@@ -60,6 +71,7 @@ class DesktopEngine(QWidget):
                   recording=bool(self.capture), paused=bool(self.capture and self.capture.paused))
 
     def scan(self):
+        self.stop_probe()
         if not self.capture and not self.player:
             if self.audio:
                 self.audio.terminate()
@@ -73,10 +85,46 @@ class DesktopEngine(QWidget):
         return [dict(index=i, name=d["name"].replace(" [Loopback]", ""), loopback=d["isLoopbackDevice"])
                 for i, d in self.devices.items()]
 
+    def start_probe(self, device):
+        if self.capture or self.player or self.probe or device not in self.devices:
+            raise ValueError("입력 장치와 진행 중인 작업을 확인하세요.")
+        job = self.probe = engine.InputProbe(self.audio, self.devices[device])
+        job.level.connect(self.probe_level)
+        job.finished.connect(self.probe_finished)
+        self.emit("probe", active=True, level=0, remaining=5, message="5초 동안 소리 크기를 확인합니다.")
+        job.start()
+
+    def probe_level(self, peak, remaining):
+        if self.probe and self.sender() is self.probe:
+            self.emit("probe", active=True, remaining=remaining, level=min(255, int(math.sqrt(peak/32768)*255)),
+                      message="소리가 들어옵니다." if peak > engine.SIGNAL_THRESHOLD else "입력 신호 확인 중")
+
+    def stop_probe(self):
+        if self.probe:
+            job, self.probe = self.probe, None
+            job.stop.set()
+            job.wait()
+            self.emit("probe", active=False, level=0, remaining=0, message="입력 테스트를 중지했습니다.")
+
+    def probe_finished(self):
+        if not self.probe or self.sender() is not self.probe:
+            return
+        job, self.probe = self.probe, None
+        if job.error:
+            message = job.error
+        elif job.maximum > engine.SIGNAL_THRESHOLD:
+            message = "소리가 정상적으로 들어옵니다."
+        elif job.device["isLoopbackDevice"]:
+            message = "소리가 감지되지 않았습니다. 선택한 장치에서 소리를 재생하고 다시 확인하세요."
+        else:
+            message = "소리가 감지되지 않았습니다. 마이크 음소거와 입력 장치를 확인하세요."
+        self.emit("probe", active=False, level=0, remaining=0, message=message)
+
     def dispatch(self, method, data):
         if method == "quit":
             if self.active or self.reviewing:
                 raise ValueError("녹음·전사 또는 기록 검토를 마친 뒤 닫아 주세요.")
+            self.stop_probe()
             self.halt()
             QTimer.singleShot(0, QApplication.instance().quit)
             return True
@@ -88,14 +136,28 @@ class DesktopEngine(QWidget):
                 options(settings)
             except ValueError:
                 settings = dict(model="small", lang="ko")
-            return dict(**settings, devices=self.scan())
+            return dict(**settings, devices=self.scan(), speed=self.speed)
         if method == "settings":
             for k, value in zip(("model", "lang"), options(data)):
                 self.settings.setValue(k, value)
         elif method == "devices":
             return self.scan()
+        elif method == "probe":
+            self.start_probe(data["device"])
+        elif method == "probeStop":
+            self.stop_probe()
+        elif method == "speed":
+            speed = data["speed"]
+            if isinstance(speed, bool) or speed not in engine.SPEEDS:
+                raise ValueError("지원하지 않는 재생 속도입니다.")
+            if speed != self.speed:
+                self.speed = float(speed)
+                self.settings.setValue("speed", self.speed)
+                if self.player and not self.player.ended:
+                    self.seek(self.player.pos)
+            return self.speed
         elif method == "list":
-            return [dict(r) for r in self.lib.search(data.get("query", "").strip())]
+            return self.lib.browse(data.get("query", ""))
         elif method == "enqueue":
             if self.capture:
                 raise ValueError("녹음을 먼저 종료하세요.")
@@ -103,6 +165,7 @@ class DesktopEngine(QWidget):
             paths = [Path(p) for p in data["paths"]]
             if not paths or not all(p.is_file() for p in paths):
                 raise ValueError("음성 또는 영상 파일을 확인하세요.")
+            self.stop_probe()
             keys = [self.lib.create(p.stem, model, lang) for p in paths]
             self.pending.extend(zip(keys, paths))
             if self.active:
@@ -114,6 +177,7 @@ class DesktopEngine(QWidget):
         elif method == "record":
             if self.active or data["device"] not in self.devices:
                 raise ValueError("진행 중인 작업과 녹음 장치를 확인하세요.")
+            self.stop_probe()
             self.halt()
             title = datetime.datetime.now().strftime("녹음  %m월 %d일  %H시 %M분")
             self.active = self.lib.create(title, *options(data), "record")
@@ -132,8 +196,10 @@ class DesktopEngine(QWidget):
                 raise ValueError("녹음이 진행 중이지 않습니다.")
             if method == "pause":
                 self.capture.paused = not self.capture.paused
+                self.last_input = time.monotonic()
                 self.activity("일시 정지" if self.capture.paused else "녹음 중")
                 return self.capture.paused
+            self.watch.stop()
             self.capture.stop.set()
             self.activity("녹음 저장 중")
         elif method == "cancel":
@@ -156,11 +222,16 @@ class DesktopEngine(QWidget):
             marks = json.loads(note["marks"])
             lines = self.preview if active else [dict(row) for row in self.lib.lines(key)]
             result = dict(note)
-            result.update(marks=marks, peaks=list(note["peaks"]), lines=lines,
+            result.update(marks=marks, pinned=bool(note["pinned"]), peaks=list(note["peaks"]), lines=lines,
                           highlights=[] if active else salient(lines, marks))
             if active and self.capture:
                 result["duration"] = self.elapsed
             return result
+        if method == "pin":
+            if not isinstance(data.get("pinned"), bool):
+                raise ValueError("고정 여부를 확인하세요.")
+            self.lib.pin(key, data["pinned"])
+            return data["pinned"]
         if method == "save":
             if "title" in data:
                 self.lib.update(key, title=data["title"].strip() or "제목 없는 기록")
@@ -181,6 +252,7 @@ class DesktopEngine(QWidget):
         if method == "play":
             if self.capture or not note["duration"]:
                 raise ValueError("재생할 수 있는 음성이 없습니다.")
+            self.stop_probe()
             self.key = key
             self.seek(data["position"], True)
             return True
@@ -205,6 +277,7 @@ class DesktopEngine(QWidget):
         elif method == "review":
             if self.capture:
                 raise ValueError("녹음을 먼저 종료하세요.")
+            self.stop_probe()
             self.halt()
             self.key = key
             self.reviewing = True
@@ -292,12 +365,27 @@ class DesktopEngine(QWidget):
     def record_ready(self):
         if not self.capture.stop.is_set():
             self.start_job(live=True)
+            self.last_input = time.monotonic()
+            self.watch.start(1000)
+
+    def check_input(self):
+        if not self.capture or self.capture.paused or self.capture.stop.is_set():
+            return
+        if time.monotonic() - self.last_input >= 5:
+            message = "입력 신호가 약합니다 · 장치를 확인하세요"
+        else:
+            message = "녹음 중" if self.job else "미리보기 실패 · 녹음 종료 후 다시 전사합니다."
+        if self.progress != message:
+            self.activity(message)
 
     def meter(self, elapsed, peak):
+        if peak > engine.SIGNAL_THRESHOLD:
+            self.last_input = time.monotonic()
         self.elapsed = elapsed
         self.emit("meter", id=self.active, elapsed=elapsed, level=min(255, int(math.sqrt(peak/32768)*255)))
 
     def capture_done(self):
+        self.watch.stop()
         self.lib.update(self.active, error=self.capture.error)
         self.capture = None
         if self.job:
@@ -330,7 +418,7 @@ class DesktopEngine(QWidget):
         if not play or self.capture or not duration:
             return
         start = max(0, float(pos)) if pos < duration else 0
-        p = self.player = engine.Playback(self.audio, self.lib.path(self.key), start)
+        p = self.player = engine.Playback(self.audio, self.lib.path(self.key), start, self.speed)
         p.note_id = self.key
         p.position.connect(self.position)
         p.finished.connect(self.play_done)
@@ -357,6 +445,8 @@ class DesktopEngine(QWidget):
             self.send(dict(seq=request["seq"], error=str(exc)[:350]))
 
     def shutdown(self):
+        self.watch.stop()
+        self.stop_probe()
         self.halt()
         for worker in (self.capture, self.job):
             if worker:

@@ -3,6 +3,8 @@ import os
 import queue
 import sys
 import threading
+import time
+from fractions import Fraction
 from pathlib import Path
 
 os.environ["HF_HUB_OFFLINE"] = "1"
@@ -17,6 +19,9 @@ import numpy as np
 import pyaudiowpatch as pa
 from PyQt5.QtCore import QThread, pyqtSignal
 from notes import RATE, BPS
+
+SPEEDS = (.75, 1., 1.25, 1.5, 2.)
+SIGNAL_THRESHOLD = 120
 
 
 def model_dir(size):
@@ -39,7 +44,14 @@ def inputs(audio):
             result.insert(0, audio.get_default_input_device_info())
         except OSError:
             pass
-    return sorted(result,key=lambda d:d["isLoopbackDevice"])
+    # 같은 종류의 장치 안에서는 Windows의 기본 장치를 먼저 제시한다.
+    defaults = set()
+    try:
+        defaults.add(audio.get_host_api_info_by_type(pa.paWASAPI)["defaultInputDevice"])
+        defaults.add(audio.get_default_wasapi_loopback()["index"])
+    except (AttributeError, OSError, LookupError):
+        pass
+    return sorted(result, key=lambda d:(d["isLoopbackDevice"], d["index"] not in defaults))
 
 
 def resampler():
@@ -78,6 +90,54 @@ def waveform(path):
     return bytes(result)
 
 
+def input_stream(audio, device, receive):
+    rate = int(device["defaultSampleRate"])
+    return audio.open(format=pa.paInt16, channels=int(device["maxInputChannels"]), rate=rate,
+                      input=True, input_device_index=device["index"], frames_per_buffer=rate//20,
+                      stream_callback=receive)
+
+
+class InputProbe(QThread):
+    """열린 장치에서 신호 크기만 읽는다. 무음인 PC 소리 장치에서도 5초에 끝난다."""
+    level = pyqtSignal(int, int)
+
+    def __init__(self, audio, device, seconds=5):
+        super().__init__()
+        self.audio, self.device = audio, device
+        self.seconds = seconds
+        self.stop = threading.Event()
+        self.peak = self.maximum = 0
+        self.error = ""
+
+    def run(self):
+        def receive(data, count, clock, flags):
+            if data:
+                samples = np.frombuffer(data, "<i2").reshape(-1, channels)
+                mono = samples.mean(axis=1) if channels > 1 else samples[:, 0].astype(np.int32)
+                self.peak = int(np.abs(mono).max())
+                self.maximum = max(self.maximum, self.peak)
+            return None, pa.paContinue
+
+        stream = None
+        try:
+            channels = int(self.device["maxInputChannels"])
+            stream = input_stream(self.audio, self.device, receive)
+            deadline = time.monotonic() + self.seconds
+            while not self.stop.wait(.05):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if not stream.is_active():
+                    raise OSError()
+                self.level.emit(self.peak, int(np.ceil(remaining)))
+                self.peak = 0
+        except Exception:
+            self.error = "장치를 열 수 없습니다. 연결 상태와 Windows의 마이크 권한을 확인하세요."
+        finally:
+            if stream:
+                stream.close()
+
+
 class Capture(QThread):
     level = pyqtSignal(float,int)
     ready = pyqtSignal()
@@ -110,9 +170,7 @@ class Capture(QThread):
         try:
             conv = resampler()
             with self.path.open("wb",buffering=0) as out:
-                stream = self.audio.open(format=pa.paInt16,channels=channels,rate=rate,
-                        input=True,input_device_index=d["index"],frames_per_buffer=rate//20,
-                        stream_callback=receive)
+                stream = input_stream(self.audio, d, receive)
                 self.ready.emit()
                 while True:
                     if self.stop.is_set() and stream is not None:
@@ -144,11 +202,45 @@ class Capture(QThread):
                 stream.close()
 
 
+def playback_chunks(source, speed):
+    """음높이를 유지해 재생한다. 출력 길이와 관계없이 표시 시각은 원본 기준이다."""
+    if speed not in SPEEDS:
+        raise ValueError("지원하지 않는 재생 속도입니다.")
+    if speed == 1:
+        while buf := source.read(1600):
+            yield buf
+        return
+    graph = av.filter.Graph()
+    clock = Fraction(1, RATE)
+    first = graph.add_abuffer(sample_rate=RATE, format="s16", layout="mono", time_base=clock)
+    graph.link_nodes(first, graph.add("atempo", str(speed)), graph.add("abuffersink"))
+    graph.configure()
+    offset = 0
+    while True:
+        raw = source.read(1600)
+        frame = None
+        if raw:
+            samples = np.frombuffer(raw, "<i2")
+            frame = av.AudioFrame.from_ndarray(samples[None, :], format="s16", layout="mono")
+            frame.sample_rate, frame.time_base, frame.pts = RATE, clock, offset
+            offset += len(samples)
+        graph.push(frame)
+        while True:
+            try:
+                chunk = graph.pull()
+            except (av.error.BlockingIOError, av.error.EOFError):
+                break
+            yield chunk.to_ndarray().tobytes()
+        if not raw:
+            break
+
+
 class Playback(QThread):
     position = pyqtSignal(float)
-    def __init__(self,audio,path,pos):
+    def __init__(self,audio,path,pos,speed=1.):
         super().__init__()
         self.audio,self.path,self.pos = audio,path,pos
+        self.speed = speed
         self.stop = threading.Event()
         self.error = ""
         self.ended = False
@@ -159,14 +251,18 @@ class Playback(QThread):
             with self.path.open("rb") as src:
                 src.seek(int(self.pos*RATE)*2)
                 stream = self.audio.open(output=True,rate=RATE,format=pa.paInt16,channels=1,frames_per_buffer=800)
-                while not self.stop.is_set():
-                    buf = src.read(1600)
-                    if not buf:
-                        self.ended = True
+                duration = self.path.stat().st_size / BPS
+                origin = src.tell() / BPS
+                written = 0
+                for buf in playback_chunks(src, self.speed):
+                    if self.stop.is_set():
                         break
                     stream.write(buf)
-                    self.pos = src.tell()/BPS
+                    written += len(buf)
+                    self.pos = min(duration, origin + written * self.speed / BPS)
                     self.position.emit(self.pos)
+                else:
+                    self.ended = True
                 stream.stop_stream()
         except Exception as e:
             self.error = "재생 장치를 확인하세요. "+str(e)

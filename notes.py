@@ -39,6 +39,8 @@ class Library:
         CREATE TABLE IF NOT EXISTS lines(
           note TEXT REFERENCES notes(id) ON DELETE CASCADE, start REAL, end REAL,
           speaker TEXT DEFAULT '', body TEXT, PRIMARY KEY(note,start));
+        CREATE TABLE IF NOT EXISTS pins(
+          note TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE);
         """)
         # 비정상 종료 후에도 녹음된 부분은 다시 전사할 수 있게 둔다.
         for n in self.db.execute("SELECT * FROM notes WHERE state NOT IN ('done','error','stopped')").fetchall():
@@ -65,7 +67,51 @@ class Library:
                             [*fields.values(), key])
 
     def get(self, key):
-        return self.db.execute("SELECT * FROM notes WHERE id=?", (key,)).fetchone()
+        return self.db.execute("""
+            SELECT notes.*, pins.note IS NOT NULL AS pinned
+            FROM notes LEFT JOIN pins ON pins.note=notes.id WHERE notes.id=?""", (key,)).fetchone()
+
+    def pin(self, key, pinned):
+        with self.db:
+            if pinned:
+                self.db.execute("INSERT OR IGNORE INTO pins(note) VALUES(?)", (key,))
+            else:
+                self.db.execute("DELETE FROM pins WHERE note=?", (key,))
+
+    def browse(self, query):
+        """검색할 때만 일치하는 첫 발언과 미리보기에 필요한 부분을 읽는다."""
+        query = query.strip()
+        rows = self.db.execute("""
+            SELECT n.id, n.title, n.created, n.state, n.duration, n.marks,
+                   p.note IS NOT NULL AS pinned, l.start,
+                   CASE WHEN l.start IS NOT NULL THEN trim(l.speaker || ' ' || l.body)
+                        WHEN :q != '' AND instr(lower(n.memo),lower(:q)) THEN n.memo END AS excerpt
+            FROM notes n
+            LEFT JOIN pins p ON p.note=n.id
+            LEFT JOIN lines l ON l.rowid = CASE WHEN :q != '' THEN (
+                SELECT rowid FROM lines WHERE note=n.id
+                AND instr(lower(speaker || ' ' || body),lower(:q)) ORDER BY start LIMIT 1
+            ) END
+            WHERE :q='' OR l.start IS NOT NULL
+                OR instr(lower(n.title),lower(:q)) OR instr(lower(n.memo),lower(:q))
+            ORDER BY pinned DESC, n.rowid DESC""", {"q":query})
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["pinned"] = bool(item["pinned"])
+            item["markCount"] = len(json.loads(item.pop("marks")))
+            start = item.pop("start")
+            excerpt = item.pop("excerpt")
+            item["match"] = None
+            if query:
+                field = "line" if start is not None else "memo" if excerpt else "title"
+                text = excerpt or item["title"]
+                at = max(0, text.lower().find(query.lower()))
+                left, right = max(0, at - 12), at + min(len(query), 80) + 32
+                snippet = ("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")
+                item["match"] = dict(field=field, text=snippet, start=start)
+            result.append(item)
+        return result
 
     def search(self, q):
         return self.db.execute("""
