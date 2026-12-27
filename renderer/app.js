@@ -16,16 +16,6 @@
     error: '확인 필요',
   };
 
-  const MODEL_LABELS = {
-    small: '정밀 · Small',
-    base: '빠르게 · Base',
-  };
-
-  const MODEL_SHORT = {
-    small: 'Small',
-    base: 'Base',
-  };
-
   const LANG_LABELS = {
     ko: '한국어',
     '': '언어 자동 감지',
@@ -185,6 +175,7 @@
     retryModel: $('retry-model'),
     btnRetryCancel: $('btn-retry-cancel'),
     btnRetryConfirm: $('btn-retry-confirm'),
+    modelsDialog: $('models-dialog'),
     deleteDialog: $('delete-dialog'),
     deleteDialogForm: $('delete-dialog-form'),
     deleteNoteName: $('delete-note-name'),
@@ -292,6 +283,13 @@
     probeMeterRaf: 0,
   };
 
+  const modelView = window.SoriModels.create({
+    call: (method, data) => apiCall(method, data),
+    choose: (id) => saveSettings({ model: id }),
+    toast: (message, isError) => showToast(message, isError),
+    errorText: (err) => formatError(err),
+  });
+
   /* ===========================
      유틸리티 함수
      =========================== */
@@ -312,7 +310,8 @@
 
   function formatError(err, fallback) {
     if (err && typeof err.message === 'string' && err.message.trim()) {
-      return err.message.trim();
+      // Electron이 앞에 붙이는 영어 문구는 빼고 엔진이 보낸 안내만 보여 준다.
+      return err.message.trim().replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
     }
     if (typeof err === 'string' && err.trim()) {
       return err.trim();
@@ -362,7 +361,7 @@
       created: raw.created != null ? String(raw.created) : '',
       state: raw.state != null ? String(raw.state) : 'done',
       duration: Math.max(0, Number(raw.duration) || 0),
-      model: raw.model === 'base' ? 'base' : 'small',
+      model: raw.model != null ? String(raw.model) : 'small',
       lang: raw.lang != null ? String(raw.lang) : 'ko',
       memo: raw.memo != null ? String(raw.memo) : '',
       error: raw.error != null ? String(raw.error) : '',
@@ -393,6 +392,7 @@
   function isAnyDialogOpen() {
     return Boolean(
       (dom.retryDialog && dom.retryDialog.open) ||
+        (dom.modelsDialog && dom.modelsDialog.open) ||
         (dom.deleteDialog && dom.deleteDialog.open)
     );
   }
@@ -776,7 +776,7 @@
      =========================== */
   function renderHomeOptions() {
     dom.selectLang.value = state.lang;
-    dom.selectModel.value = state.model;
+    modelView.fill(dom.selectModel, state.model);
   }
 
   function renderDevices() {
@@ -963,7 +963,7 @@
     }
     dom.noteTitle.title = note.title || '제목 없는 기록';
 
-    const modelText = MODEL_SHORT[note.model] || note.model;
+    const modelText = modelView.name(note.model);
     const langText =
       LANG_SHORT[note.lang] != null ? LANG_SHORT[note.lang] : (note.lang || '자동').toUpperCase();
     const parts = [note.created, modelText, langText].filter(Boolean);
@@ -2009,7 +2009,8 @@
   function applyInit(data) {
     if (!data || typeof data !== 'object') return;
     state.version = data.version != null ? String(data.version) : '';
-    state.model = data.model === 'base' ? 'base' : 'small';
+    state.model = data.model ? String(data.model) : 'small';
+    modelView.apply(data.models, state.model);
     const rawLang = data.lang != null ? String(data.lang) : 'ko';
     state.lang = Object.prototype.hasOwnProperty.call(LANG_LABELS, rawLang) ? rawLang : 'ko';
     state.speed = UX.normalizeSpeed(data.speed != null ? data.speed : 1);
@@ -2537,6 +2538,21 @@
         break;
       }
 
+      case 'modelProgress': {
+        modelView.onProgress(ev);
+        break;
+      }
+
+      case 'models': {
+        // 선택한 모델을 지우면 엔진이 내장 모델로 되돌려 알려 준다.
+        if (ev.model) state.model = String(ev.model);
+        modelView.apply(ev.models, state.model);
+        renderHomeOptions();
+        if (state.note) renderDetailHeaderAndMeta();
+        if (dom.retryDialog.open) modelView.fill(dom.retryModel, dom.retryModel.value);
+        break;
+      }
+
       case 'error': {
         showToast(ev.message || '작업 중 오류가 발생했습니다.', true, 6000);
         break;
@@ -2560,11 +2576,25 @@
   /* ===========================
      사용자 액션 핸들러
      =========================== */
-  async function handleSettingsChange() {
-    state.lang = dom.selectLang.value;
-    state.model = dom.selectModel.value === 'base' ? 'base' : 'small';
+  async function saveSettings(changes) {
+    const before = { model: state.model, lang: state.lang };
+    const next = { ...before, ...changes };
+    Object.assign(state, next);
     try {
-      await apiCall('settings', { model: state.model, lang: state.lang });
+      await apiCall('settings', next);
+    } catch (err) {
+      // 저장되지 않은 값으로 전사가 시작되지 않게 이전 선택으로 돌린다.
+      Object.assign(state, before);
+      throw err;
+    } finally {
+      modelView.apply(null, state.model);
+      renderHomeOptions();
+    }
+  }
+
+  async function handleSettingsChange() {
+    try {
+      await saveSettings({ model: dom.selectModel.value, lang: dom.selectLang.value });
     } catch (err) {
       showToast(formatError(err, '설정을 저장하지 못했습니다.'), true);
     }
@@ -3006,15 +3036,17 @@
 
     state.dialogTargetId = note.id;
     const curLang = Object.prototype.hasOwnProperty.call(LANG_LABELS, note.lang) ? note.lang : 'ko';
-    const curModel = note.model === 'base' ? 'base' : 'small';
 
     dom.retryLang.value = curLang;
-    dom.retryModel.value = curModel;
+    // 노트에 쓴 모델을 지웠으면 현재 선택한 모델을 기본값으로 쓴다.
+    modelView.fill(dom.retryModel, note.model);
+    const curModel = dom.retryModel.value;
     dom.retryCurrentMeta.textContent =
       '현재 노트 설정: ' +
       (LANG_LABELS[curLang] || curLang) +
       ' · ' +
-      (MODEL_LABELS[curModel] || curModel);
+      modelView.label(note.model) +
+      (modelView.isInstalled(note.model) ? '' : ' (지금은 이 PC에 없음)');
 
     if (typeof dom.retryDialog.showModal === 'function') {
       dom.retryDialog.showModal();
@@ -3127,7 +3159,7 @@
     dom.retryDialogForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const targetId = state.dialogTargetId;
-      const chosenModel = dom.retryModel.value === 'base' ? 'base' : 'small';
+      const chosenModel = dom.retryModel.value;
       const chosenLang = dom.retryLang.value;
       dom.retryDialog.close('confirm');
       executeRetry(targetId, chosenModel, chosenLang);
