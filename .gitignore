@@ -16,3 +16,9 @@ models/
 *.dll
 dist/
 build/
+node_modules/
+release/
+*.blockmap
+*.pfx
+*.pem
+*.key

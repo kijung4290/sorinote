@@ -1,0 +1,87 @@
+name: 소리노트 Windows 자동 배포
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', '.gitignore']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sorinote-windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'kijung4290/sorinote'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: 빌드 버전 계산
+        id: app
+        run: node scripts/version.cjs
+      - name: 의존성 설치와 버전 적용
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm version ${{ steps.app.outputs.version }} --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: speech-models-${{ hashFiles('scripts/models.py') }}
+      - name: 고정한 모델과 체크섬 확인
+        run: python scripts/models.py
+      - name: Python 기능 시험
+        run: python -m unittest discover -v
+      - name: Electron 업데이트 시험
+        run: npm test
+      - name: Windows x64 설치 파일 생성
+        run: npm run dist
+      - name: 설치본 엔진과 업데이트 파일 대조
+        run: node tests/engine-smoke.cjs
+      - name: Electron 실행 및 저장 시험
+        run: npm run smoke
+      - name: 모든 파일을 올린 후 정식 릴리스 공개
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.app.outputs.version }}
+        run: |
+          $tag = "v$env:VERSION"
+          $releases = gh release list --limit 100 --json tagName,isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $existing = $releases | Where-Object tagName -eq $tag
+          if ($existing -and !$existing.isDraft) {
+            Write-Output "이미 공개된 버전입니다. $tag"
+            exit 0
+          }
+          $installer = "dist/SoriNote-Setup-$env:VERSION.exe"
+          $files = @($installer, "$installer.blockmap", "dist/latest.yml")
+          if (!$existing) {
+            gh release create $tag --target $env:GITHUB_SHA --draft --title "소리노트 $tag" --notes "Windows 64비트용입니다. SoriNote-Setup-$env:VERSION.exe 파일을 실행하세요. 녹음과 전사는 이 PC에서 처리합니다. 설치 후 새 버전을 자동으로 받아 앱을 닫을 때 적용합니다."
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } else {
+            $commit = gh release view $tag --json targetCommitish --jq .targetCommitish
+            if ($commit -ne $env:GITHUB_SHA) { throw "다른 커밋의 초안이 있습니다." }
+          }
+          gh release upload $tag @files --clobber
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release edit $tag --draft=false --latest

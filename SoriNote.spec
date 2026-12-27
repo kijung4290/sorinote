@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+import sys
 from engine import model_dir
 import PyQt5
 from PyInstaller.building import build_main
@@ -20,18 +21,21 @@ def dependencies(binaries, packages, patterns):
 build_main.find_binary_dependencies = dependencies
 
 
+desktop = "--desktop" in sys.argv
+name = "SoriEngine" if desktop else "소리노트"
 data = [("sori.ico","."),("blank.hwpx","."),("models/speaker.onnx","models")]
 for size in ("small","base"):
-    data.append((str(model_dir(size)), "models/"+size))
+    for file in ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt"):
+        data.append((str(model_dir(size)/file), "models/"+size))
 data += collect_data_files("faster_whisper") + copy_metadata("faster-whisper")
 bins = collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("onnxruntime") + collect_dynamic_libs("sherpa_onnx")
-a = Analysis(["app.py"],pathex=[],binaries=bins,datas=data,
+a = Analysis(["desktop_engine.py" if desktop else "app.py"],pathex=[],binaries=bins,datas=data,
              hiddenimports=collect_submodules("av")+["onnxruntime","PyQt5.QtSvg"],
              excludes=["tkinter","IPython","matplotlib","scipy","pandas","PIL","pytest","sympy"])
 # Qt에 포함된 구형 MSVC 런타임은 음성 엔진과 호환되지 않는다.
 a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in {
     "msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","vcruntime140.dll","vcruntime140_1.dll","concrt140.dll"}]
 pyz = PYZ(a.pure)
-exe = EXE(pyz,a.scripts,[],exclude_binaries=True,name="소리노트",icon="sori.ico",
-          console=False,upx=False)
-coll = COLLECT(exe,a.binaries,a.datas,upx=False,name="실행")
+exe = EXE(pyz,a.scripts,[],exclude_binaries=True,name=name,icon="sori.ico",
+          console=desktop,upx=False)
+coll = COLLECT(exe,a.binaries,a.datas,upx=False,name=name if desktop else "실행")

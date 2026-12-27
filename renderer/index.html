@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>소리노트 · 오프라인 음성 전사</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 좌측 사이드바: 브랜드, 새 기록, 전체 검색, 노트 목록, 작업 상태, 저장 폴더·업데이트 -->
+    <aside class="sidebar" aria-label="기록 탐색">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="32" height="32" fill="none">
+              <rect x="1" y="1" width="30" height="30" rx="9" fill="#132B31"/>
+              <rect x="7" y="13" width="2.6" height="6" rx="1.3" fill="#6EE0BE"/>
+              <rect x="11.5" y="9" width="2.6" height="14" rx="1.3" fill="#6EE0BE"/>
+              <rect x="16" y="6.5" width="2.6" height="19" rx="1.3" fill="#FFFFFF"/>
+              <rect x="20.5" y="10.5" width="2.6" height="11" rx="1.3" fill="#6EE0BE"/>
+              <circle cx="25" cy="9" r="2.2" fill="#F06A54"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1 class="brand-name">소리노트</h1>
+            <span class="brand-sub">오프라인 음성 전사</span>
+          </div>
+        </div>
+
+        <button type="button" id="btn-home" class="btn btn-primary btn-new-record" title="새 기록 화면 열기 (Ctrl+N)">
+          <span class="btn-label-group">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>새 기록</span>
+          </span>
+          <kbd class="kbd-hint">Ctrl+N</kbd>
+        </button>
+
+        <div class="search-field">
+          <svg class="ui-icon search-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5"/>
+            <path d="M15.5 15.5L21 21"/>
+          </svg>
+          <input
+            type="text"
+            id="sidebar-search"
+            class="search-input"
+            placeholder="제목 · 전사문 · 메모 검색"
+            aria-label="전체 기록 검색"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <button type="button" id="btn-search-clear" class="clear-btn" title="검색어 지우기" aria-label="검색어 지우기" hidden>
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 7l10 10M17 7L7 17"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="list-header">
+        <span class="section-caption">내 기록</span>
+        <span id="note-count" class="count-pill">0</span>
+      </div>
+
+      <div class="note-list-wrap">
+        <div id="note-list" class="note-list" role="listbox" aria-label="저장된 기록 목록"></div>
+        <div id="note-empty" class="note-empty" hidden>첫 기록이 여기에 저장됩니다.</div>
+      </div>
+
+      <button type="button" id="btn-activity" class="activity-banner" hidden title="진행 중인 기록으로 이동">
+        <span id="activity-dot" class="activity-dot" aria-hidden="true"></span>
+        <span id="activity-text" class="activity-text"></span>
+      </button>
+
+      <footer class="sidebar-footer">
+        <div class="storage-row">
+          <div class="storage-badge">
+            <svg class="ui-icon ui-icon-safe" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2.5l7.5 2.8v5.5c0 5.3-3.2 8.7-7.5 10.7-4.3-2-7.5-5.4-7.5-10.7V5.3L12 2.5z"/>
+              <path d="M8.8 11.8l2.2 2.2 4.4-4.6"/>
+            </svg>
+            <span>이 PC에만 저장</span>
+          </div>
+          <button type="button" id="btn-folder" class="btn-icon-subtle" title="저장 폴더 열기" aria-label="저장 폴더 열기">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 18.5V6a1.5 1.5 0 0 1 1.5-1.5h5l2.2 2.5h7.8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>
+              <path d="M3 10h18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="update-row">
+          <div class="update-info">
+            <span id="app-version" class="version-label"></span>
+            <span id="update-dot" class="update-dot" data-state="idle" aria-hidden="true"></span>
+            <span id="update-message" class="update-message"></span>
+          </div>
+          <button type="button" id="btn-update" class="btn-text-mini" title="새 버전 확인">확인</button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- 우측 주 작업 영역 -->
+    <main class="workspace" id="workspace">
+      <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+      <!-- 상세 화면에서 파일을 끌어 놓을 때 표시되는 드롭 안내 오버레이 -->
+      <div id="global-drop-overlay" class="global-drop-overlay" hidden>
+        <div class="global-drop-card">
+          <svg class="ui-icon overlay-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 4v12M7.5 11.5L12 16l4.5-4.5"/>
+            <path d="M4 17.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5"/>
+          </svg>
+          <p class="overlay-title">여기에 음성·영상 파일을 놓으세요</p>
+          <p class="overlay-desc">현재 설정한 언어와 모델로 차례로 전사합니다.</p>
+        </div>
+      </div>
+
+      <!-- 화면 1: 새 기록 (홈) -->
+      <section id="view-home" class="view view-home" aria-label="새 기록">
+        <header class="home-header">
+          <div>
+            <h2 class="page-heading">새 기록</h2>
+          </div>
+          <div class="home-options">
+            <label class="option-group">
+              <span class="option-label">언어</span>
+              <select id="select-lang" class="select-control" aria-label="전사 언어">
+                <option value="ko">한국어</option>
+                <option value="">언어 자동 감지</option>
+                <option value="en">영어</option>
+                <option value="ja">일본어</option>
+                <option value="zh">중국어</option>
+              </select>
+            </label>
+            <label class="option-group">
+              <span class="option-label">모델</span>
+              <select id="select-model" class="select-control" aria-label="전사 모델">
+                <option value="small">정밀 · Small</option>
+                <option value="base">빠르게 · Base</option>
+              </select>
+            </label>
+          </div>
+        </header>
+
+        <div id="drop-zone" class="drop-zone">
+          <div class="drop-zone-inner">
+            <!-- 정교한 로컬 SVG 카세트테이프 일러스트 -->
+            <div class="tape-stage" aria-hidden="true">
+              <svg class="tape-svg" viewBox="0 0 340 176" width="316" height="164" fill="none">
+                <!-- 좌우 어쿠스틱 파형 바 -->
+                <g class="tape-waves" fill="#0B7A6D">
+                  <rect x="18" y="83" width="3.5" height="10" rx="1.75" opacity="0.32"/>
+                  <rect x="26" y="76" width="3.5" height="24" rx="1.75" opacity="0.52"/>
+                  <rect x="34" y="65" width="3.5" height="46" rx="1.75" opacity="0.82"/>
+                  <rect x="42" y="78" width="3.5" height="20" rx="1.75" opacity="0.62"/>
+                  <rect x="50" y="71" width="3.5" height="34" rx="1.75" opacity="0.9"/>
+                  <rect x="58" y="81" width="3.5" height="14" rx="1.75" opacity="0.45"/>
+
+                  <rect x="278.5" y="81" width="3.5" height="14" rx="1.75" opacity="0.45"/>
+                  <rect x="286.5" y="71" width="3.5" height="34" rx="1.75" opacity="0.9"/>
+                  <rect x="294.5" y="78" width="3.5" height="20" rx="1.75" opacity="0.62"/>
+                  <rect x="302.5" y="65" width="3.5" height="46" rx="1.75" opacity="0.82"/>
+                  <rect x="310.5" y="76" width="3.5" height="24" rx="1.75" opacity="0.52"/>
+                  <rect x="318.5" y="83" width="3.5" height="10" rx="1.75" opacity="0.32"/>
+                </g>
+
+                <!-- 카세트 본체 (살짝 기울어진 배치) -->
+                <g class="tape-body" transform="translate(170 88) rotate(-4.5)">
+                  <!-- 바닥 그림자 -->
+                  <rect x="-92" y="-51" width="184" height="116" rx="13" fill="#C4DFD6"/>
+                  <!-- 카세트 외부 하우징 -->
+                  <rect x="-92" y="-58" width="184" height="116" rx="13" fill="#132B31"/>
+                  <!-- 하우징 내측 미세 베벨 -->
+                  <rect x="-89.5" y="-55.5" width="179" height="111" rx="11" stroke="#284B53" stroke-width="1.2"/>
+
+                  <!-- 모서리 고정 나사 4개 -->
+                  <g fill="#2E5159">
+                    <circle cx="-82" cy="-48" r="2.6"/>
+                    <circle cx="82" cy="-48" r="2.6"/>
+                    <circle cx="-82" cy="48" r="2.6"/>
+                    <circle cx="82" cy="48" r="2.6"/>
+                  </g>
+                  <g stroke="#132B31" stroke-width="0.9">
+                    <path d="M-83.4 -48h2.8M80.6 -48h2.8M-83.4 48h2.8M80.6 48h2.8"/>
+                  </g>
+
+                  <!-- 상단 라벨 카드 -->
+                  <rect x="-80" y="-47" width="160" height="75" rx="7" fill="#E6F6F0"/>
+                  <!-- 라벨 민트-청록 컬러 밴드 -->
+                  <rect x="-80" y="-12" width="160" height="23" fill="#46B89A"/>
+                  <rect x="-80" y="-15.5" width="160" height="3.5" fill="#F06A54"/>
+                  <rect x="-80" y="11" width="160" height="2" fill="#0B7A6D"/>
+
+                  <!-- 라벨 상단 포인트 코랄 인덱스 및 기록선 -->
+                  <rect x="-70" y="-39" width="38" height="7" rx="3.5" fill="#F06A54"/>
+                  <rect x="-70" y="-27.5" width="22" height="3.2" rx="1.6" fill="#0B7A6D" opacity="0.72"/>
+                  <rect x="-24" y="-37.5" width="94" height="2.4" rx="1.2" fill="#0B7A6D" opacity="0.55"/>
+                  <rect x="-24" y="-31.5" width="76" height="2.2" rx="1.1" fill="#0B7A6D" opacity="0.32"/>
+                  <rect x="-24" y="-25.5" width="54" height="2.2" rx="1.1" fill="#0B7A6D" opacity="0.22"/>
+                  <!-- SIDE A 배지 -->
+                  <rect x="55" y="-29" width="15" height="9" rx="2.5" fill="#132B31"/>
+                  <rect x="59.5" y="-26.3" width="6" height="3.6" rx="1" fill="#6EE0BE"/>
+
+                  <!-- 중앙 릴 윈도우 프레임 -->
+                  <rect x="-56" y="-19" width="112" height="39" rx="19.5" fill="#132B31"/>
+                  <rect x="-54" y="-17" width="108" height="35" rx="17.5" stroke="#2D525B" stroke-width="1"/>
+
+                  <!-- 감긴 자기 테이프 팩 -->
+                  <circle cx="-34" cy="0.5" r="15.5" fill="#1F4047"/>
+                  <circle cx="34" cy="0.5" r="13.2" fill="#1F4047"/>
+
+                  <!-- 중앙 테이프 잔량 눈금 창 -->
+                  <rect x="-15.5" y="-7.5" width="31" height="16" rx="3" fill="#294A52"/>
+                  <rect x="-13.5" y="-5.5" width="27" height="12" rx="2" fill="#10252A"/>
+                  <!-- 눈금 마크 -->
+                  <g stroke="#6EE0BE" stroke-width="1.1" opacity="0.78">
+                    <path d="M-9 -5v4M-4.5 -5v2.6M0 -5v4.8M4.5 -5v2.6M9 -5v4"/>
+                  </g>
+                  <!-- 테이프 연결 리본 -->
+                  <rect x="-13.5" y="1" width="27" height="3.2" fill="#3B6168"/>
+
+                  <!-- 좌측 릴 허브 -->
+                  <g class="tape-reel" transform="translate(-34 0.5)">
+                    <circle r="11.5" fill="#F4FBF8"/>
+                    <circle r="6.8" fill="#0B7A6D"/>
+                    <g fill="#F4FBF8">
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8"/>
+                      <rect x="-10.5" y="-1.1" width="3.2" height="2.2" rx="0.8"/>
+                      <rect x="7.3" y="-1.1" width="3.2" height="2.2" rx="0.8"/>
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8" transform="rotate(45)"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8" transform="rotate(45)"/>
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8" transform="rotate(-45)"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8" transform="rotate(-45)"/>
+                    </g>
+                    <circle r="3.4" fill="#132B31"/>
+                  </g>
+
+                  <!-- 우측 릴 허브 -->
+                  <g class="tape-reel" transform="translate(34 0.5)">
+                    <circle r="11.5" fill="#F4FBF8"/>
+                    <circle r="6.8" fill="#0B7A6D"/>
+                    <g fill="#F4FBF8">
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8"/>
+                      <rect x="-10.5" y="-1.1" width="3.2" height="2.2" rx="0.8"/>
+                      <rect x="7.3" y="-1.1" width="3.2" height="2.2" rx="0.8"/>
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8" transform="rotate(45)"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8" transform="rotate(45)"/>
+                      <rect x="-1.1" y="-10.5" width="2.2" height="3.2" rx="0.8" transform="rotate(-45)"/>
+                      <rect x="-1.1" y="7.3" width="2.2" height="3.2" rx="0.8" transform="rotate(-45)"/>
+                    </g>
+                    <circle r="3.4" fill="#132B31"/>
+                  </g>
+
+                  <!-- 하단 사다리꼴 헤드 개구부 -->
+                  <path d="M-56 58L-49 36C-48.3 33.8-46.3 32.5-44 32.5H44C46.3 32.5 48.3 33.8 49 36L56 58Z" fill="#214249"/>
+                  <path d="M-52 58L-46.5 38.5C-46 37-44.7 36-43 36H43C44.7 36 46 37 46.5 38.5L52 58Z" fill="#19353B"/>
+                  <!-- 캡스턴 홀 및 가이드 핀 -->
+                  <circle cx="-31" cy="48" r="4.2" fill="#0E2024"/>
+                  <circle cx="31" cy="48" r="4.2" fill="#0E2024"/>
+                  <circle cx="-17" cy="44" r="2.4" fill="#6EE0BE" opacity="0.65"/>
+                  <circle cx="17" cy="44" r="2.4" fill="#6EE0BE" opacity="0.65"/>
+                  <rect x="-8" y="47" width="16" height="5" rx="1.8" fill="#F06A54" opacity="0.85"/>
+                </g>
+              </svg>
+            </div>
+
+            <h3 class="hero-title">소리를 글로 기록하세요</h3>
+            <p class="hero-subtitle">녹음을 시작하거나 음성·영상 파일을 여기에 끌어 놓으세요.</p>
+
+            <div class="hero-actions">
+              <button type="button" id="btn-record" class="btn btn-primary btn-hero">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="9" y="3.5" width="6" height="11" rx="3"/>
+                  <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/>
+                </svg>
+                <span>녹음 시작</span>
+              </button>
+              <button type="button" id="btn-pick" class="btn btn-secondary btn-hero" title="여러 파일 선택 가능 (Ctrl+O)">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 18.5V6a1.5 1.5 0 0 1 1.5-1.5h5l2.2 2.5h7.8A1.5 1.5 0 0 1 21 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>
+                  <path d="M3 10h18"/>
+                </svg>
+                <span>파일 불러오기</span>
+              </button>
+            </div>
+
+            <p class="hero-formats">MP3 · M4A · WAV · MP4 등 · 여러 파일 동시 선택 가능</p>
+          </div>
+        </div>
+
+        <section class="device-dock" aria-label="녹음 장치">
+          <div class="device-dock-header">
+            <label for="select-device" class="section-caption">녹음 장치</label>
+            <span id="device-kind-badge" class="device-kind-badge" hidden></span>
+          </div>
+          <div class="device-row">
+            <select id="select-device" class="select-control device-select" aria-label="녹음 장치 선택"></select>
+            <button type="button" id="btn-refresh-devices" class="btn btn-secondary btn-square" title="연결한 녹음 장치 다시 찾기" aria-label="녹음 장치 새로고침">
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 11a8 8 0 1 0-1.6 4.8"/>
+                <path d="M20 4.5V11h-6.5"/>
+              </svg>
+            </button>
+          </div>
+          <p id="device-tip" class="device-tip"></p>
+        </section>
+      </section>
+
+      <!-- 화면 2: 노트 상세 -->
+      <section id="view-detail" class="view view-detail" hidden aria-label="기록 상세">
+        <header class="detail-header">
+          <input
+            type="text"
+            id="note-title"
+            class="detail-title-input"
+            maxlength="150"
+            placeholder="제목 없는 기록"
+            aria-label="기록 제목"
+            title="클릭해서 제목 수정"
+            autocomplete="off"
+          >
+
+          <div class="detail-actions">
+            <button type="button" id="btn-review" class="btn btn-primary">기록 검토</button>
+
+            <div class="menu-anchor" id="export-menu-anchor">
+              <button type="button" id="btn-export" class="btn btn-secondary" aria-haspopup="menu" aria-expanded="false">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 15.5V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.5"/>
+                  <path d="M12 3.5V15M7.8 10.8L12 15l4.2-4.2"/>
+                </svg>
+                <span>내보내기</span>
+              </button>
+              <div id="menu-export" class="dropdown-menu" role="menu" hidden>
+                <button type="button" class="dropdown-item" role="menuitem" data-export="txt">텍스트 (.txt)</button>
+                <button type="button" class="dropdown-item" role="menuitem" data-export="md">마크다운 (.md)</button>
+                <button type="button" class="dropdown-item" role="menuitem" data-export="srt">자막 (.srt)</button>
+                <button type="button" class="dropdown-item" role="menuitem" data-export="wav">녹음 음성 (.wav)</button>
+              </div>
+            </div>
+
+            <div class="menu-anchor" id="more-menu-anchor">
+              <button type="button" id="btn-more" class="btn btn-ghost btn-square" title="노트 관리" aria-label="노트 관리" aria-haspopup="menu" aria-expanded="false">
+                <svg class="ui-icon ui-icon-dots" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="5.5" cy="12" r="1.6"/>
+                  <circle cx="12" cy="12" r="1.6"/>
+                  <circle cx="18.5" cy="12" r="1.6"/>
+                </svg>
+              </button>
+              <div id="menu-more" class="dropdown-menu" role="menu" hidden>
+                <button type="button" id="btn-retry" class="dropdown-item" role="menuitem">다시 전사…</button>
+                <div class="dropdown-divider" role="separator"></div>
+                <button type="button" id="btn-delete" class="dropdown-item is-danger" role="menuitem">노트 삭제…</button>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div class="detail-meta-bar">
+          <div id="note-meta" class="detail-meta"></div>
+          <div class="detail-status-wrap">
+            <span id="note-status" class="status-pill"></span>
+            <button type="button" id="btn-cancel" class="btn btn-ghost-danger btn-compact" hidden>중단</button>
+          </div>
+        </div>
+
+        <div id="note-alert" class="detail-alert" role="alert" hidden>
+          <svg class="ui-icon alert-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 8v5M12 16.2v.4"/>
+          </svg>
+          <span id="note-alert-text" class="detail-alert-text"></span>
+        </div>
+
+        <!-- 오디오 재생 / 녹음 데크 -->
+        <section class="player-deck" id="player-deck" aria-label="파형 및 재생 제어">
+          <div id="wave-wrap" class="wave-wrap">
+            <canvas id="wave-canvas" class="wave-canvas" tabindex="0" role="slider" aria-label="재생 위치 파형" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+            <div id="wave-hover-tip" class="wave-hover-tip" hidden>00:00</div>
+          </div>
+
+          <div class="deck-controls">
+            <div class="deck-left">
+              <button type="button" id="btn-play" class="btn-play" title="재생 / 일시 정지" aria-label="재생">
+                <svg id="icon-play" class="ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7.5 4.8L19 12 7.5 19.2V4.8z"/>
+                </svg>
+                <svg id="icon-pause" class="ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                  <rect x="6.5" y="5" width="3.8" height="14" rx="1"/>
+                  <rect x="13.7" y="5" width="3.8" height="14" rx="1"/>
+                </svg>
+              </button>
+
+              <div id="rec-badge" class="rec-badge" hidden>
+                <span id="rec-dot" class="rec-dot" aria-hidden="true"></span>
+                <span id="rec-label">REC</span>
+              </div>
+
+              <span id="deck-clock" class="deck-clock">00:00 / 00:00</span>
+
+              <div id="meter-wrap" class="meter-wrap" hidden title="실시간 소리 입력 크기">
+                <canvas id="meter-canvas" class="meter-canvas" width="92" height="14" aria-label="녹음 입력 크기"></canvas>
+              </div>
+            </div>
+
+            <div class="deck-right">
+              <button type="button" id="btn-mark" class="btn btn-deck">
+                <svg class="ui-icon ui-icon-coral" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6.5 20.5V4.5h12l-2.8 4.8 2.8 4.7h-12"/>
+                </svg>
+                <span id="mark-label">책갈피 0</span>
+              </button>
+
+              <button type="button" id="btn-pause-rec" class="btn btn-deck" hidden>일시 정지</button>
+
+              <button type="button" id="btn-stop-rec" class="btn btn-stop" hidden>
+                <svg class="ui-icon-fill" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6.5" y="6.5" width="11" height="11" rx="1.8"/>
+                </svg>
+                <span>녹음 종료</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 하단 탭 영역: 전사문 / 메모 / 핵심 구간 / 책갈피 -->
+        <section class="tabs-shell">
+          <div class="tab-bar" role="tablist" aria-label="기록 보기 탭">
+            <button type="button" class="tab-btn is-active" role="tab" id="tab-transcript" data-tab="transcript" aria-selected="true" aria-controls="panel-transcript">
+              <span>전사문</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-memo" data-tab="memo" aria-selected="false" aria-controls="panel-memo">
+              <span>메모</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-highlights" data-tab="highlights" aria-selected="false" aria-controls="panel-highlights">
+              <span>핵심 구간</span>
+              <span id="badge-highlights" class="tab-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-bookmarks" data-tab="bookmarks" aria-selected="false" aria-controls="panel-bookmarks">
+              <span>책갈피</span>
+              <span id="badge-bookmarks" class="tab-badge" hidden>0</span>
+            </button>
+          </div>
+
+          <!-- 전사문 탭 -->
+          <div id="panel-transcript" class="tab-panel" role="tabpanel" aria-labelledby="tab-transcript">
+            <div class="transcript-toolbar">
+              <div class="search-field find-field">
+                <svg class="ui-icon search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="10.5" cy="10.5" r="6.5"/>
+                  <path d="M15.5 15.5L21 21"/>
+                </svg>
+                <input
+                  type="text"
+                  id="find-input"
+                  class="search-input"
+                  placeholder="전사문에서 찾기 (Ctrl+F)"
+                  aria-label="전사문 내 검색"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <span id="find-count" class="find-count" hidden></span>
+                <button type="button" id="btn-find-clear" class="clear-btn" title="찾기 지우기" aria-label="찾기 지우기" hidden>
+                  <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 7l10 10M17 7L7 17"/>
+                  </svg>
+                </button>
+              </div>
+              <button type="button" id="btn-copy" class="btn btn-ghost" title="전사문 전체 복사">
+                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2"/>
+                  <path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span>복사</span>
+              </button>
+            </div>
+
+            <div class="transcript-head" aria-hidden="true">
+              <div class="col-time">재생 위치</div>
+              <div class="col-speaker">화자</div>
+              <div class="col-body">전사문</div>
+            </div>
+
+            <div id="transcript-scroll" class="transcript-scroll">
+              <div id="transcript-rows" class="transcript-rows"></div>
+              <div id="transcript-empty" class="panel-empty" hidden></div>
+            </div>
+
+            <div id="transcript-hint" class="transcript-hint"></div>
+          </div>
+
+          <!-- 메모 탭 -->
+          <div id="panel-memo" class="tab-panel" role="tabpanel" aria-labelledby="tab-memo" hidden>
+            <textarea
+              id="memo-input"
+              class="memo-textarea"
+              placeholder="녹음 중에도 메모할 수 있습니다. 입력한 내용은 자동 저장됩니다."
+              aria-label="노트 메모"
+            ></textarea>
+            <div class="memo-footer">
+              <span id="memo-status" class="memo-status">입력 즉시 자동 저장됩니다.</span>
+            </div>
+          </div>
+
+          <!-- 핵심 구간 탭 -->
+          <div id="panel-highlights" class="tab-panel" role="tabpanel" aria-labelledby="tab-highlights" hidden>
+            <p class="panel-intro">자주 나온 단어와 책갈피를 기준으로 원문에서 고른 구간입니다.</p>
+            <div class="jump-scroll">
+              <div id="highlights-list" class="jump-list"></div>
+              <div id="highlights-empty" class="panel-empty" hidden>표시할 핵심 구간이 아직 없습니다.</div>
+            </div>
+          </div>
+
+          <!-- 책갈피 탭 -->
+          <div id="panel-bookmarks" class="tab-panel" role="tabpanel" aria-labelledby="tab-bookmarks" hidden>
+            <p class="panel-intro">파형에서 책갈피를 추가하세요. 해당 위치에서 같은 버튼을 누르면 삭제됩니다.</p>
+            <div class="jump-scroll">
+              <div id="bookmarks-list" class="jump-list"></div>
+              <div id="bookmarks-empty" class="panel-empty" hidden>표시한 책갈피가 없습니다.</div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

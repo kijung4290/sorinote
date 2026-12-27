@@ -1,0 +1,68 @@
+{
+  "name": "sorinote",
+  "productName": "소리노트",
+  "version": "1.0.0",
+  "private": true,
+  "description": "소리노트 오프라인 음성 녹음과 전사",
+  "author": "kijung4290",
+  "repository": "https://github.com/kijung4290/sorinote.git",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "build:engine": "python -m PyInstaller --noconfirm --clean --workpath tmp/engine-build --distpath tmp/engine-dist SoriNote.spec -- --desktop",
+    "build:win": "electron-builder --win nsis --x64 --publish never",
+    "dist": "npm run build:engine && npm run build:win",
+    "smoke": "node tests/smoke.cjs"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1"
+  },
+  "build": {
+    "appId": "com.kijung4290.sorinote",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/*.cjs",
+      "renderer/*",
+      "sori.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "tmp/engine-dist/SoriEngine",
+        "to": "engine",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "compression": "normal",
+    "win": {
+      "icon": "sori.ico",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "artifactName": "SoriNote-Setup-${version}.exe",
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "differentialPackage": true
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "kijung4290",
+      "repo": "sorinote",
+      "releaseType": "release"
+    }
+  }
+}
