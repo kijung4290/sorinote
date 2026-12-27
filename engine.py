@@ -1,7 +1,6 @@
 """오디오 입출력과 오프라인 전사. UI 스레드에서 추론을 실행하지 않는다."""
 import os
 import queue
-import sys
 import threading
 import time
 from fractions import Fraction
@@ -19,18 +18,17 @@ import numpy as np
 import pyaudiowpatch as pa
 from PyQt5.QtCore import QThread, pyqtSignal
 from notes import RATE, BPS
+from speech_models import locate
 
 SPEEDS = (.75, 1., 1.25, 1.5, 2.)
 SIGNAL_THRESHOLD = 120
 
 
-def model_dir(size):
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-    cache = Path.home()/".cache"/"huggingface"/"hub"/("models--Systran--faster-whisper-"+size)/"snapshots"
-    for path in [base/"models"/size, *cache.glob("*")]:
-        if all((path / f).is_file() for f in ("model.bin","tokenizer.json","config.json","vocabulary.txt")):
-            return path
-    raise FileNotFoundError(f"{size} 음성 모델을 찾을 수 없습니다.")
+def model_dir(size, store=None):
+    path, _ = locate(size, store)
+    if path is None:
+        raise FileNotFoundError(f"{size} 음성 모델을 찾을 수 없습니다.")
+    return path
 
 
 def inputs(audio):
@@ -300,14 +298,19 @@ class Recognizer(QThread):
     cached = None
     size = None
 
-    def __init__(self,path,size,lang,source=None,live=False):
+    def __init__(self,path,size,lang,source=None,live=False,store=None):
         super().__init__()
+        self.store = store
         self.path,self.size_requested,self.lang = path,size,lang
         self.source,self.live = source,live
         self.stop = threading.Event()
         self.error = ""
         self.result = []
         self.decoded = source is None
+
+    @classmethod
+    def unload(cls):
+        cls.cached = cls.size = None
 
     def run(self):
         try:
@@ -323,7 +326,9 @@ class Recognizer(QThread):
             self.progress.emit("음성 모델 준비 중")
             from faster_whisper import WhisperModel
             if Recognizer.size != self.size_requested:
-                Recognizer.cached = WhisperModel(str(model_dir(self.size_requested)),
+                # 큰 모델 두 개가 동시에 메모리를 차지하지 않도록 먼저 내린다.
+                Recognizer.unload()
+                Recognizer.cached = WhisperModel(str(model_dir(self.size_requested,self.store)),
                     device="cpu",compute_type="int8",cpu_threads=min(5,os.cpu_count() or 2),
                     local_files_only=True)
                 Recognizer.size = self.size_requested
@@ -336,7 +341,7 @@ class Recognizer(QThread):
                 if np.max(np.abs(samples)) < .0002:
                     continue
                 segments,info = Recognizer.cached.transcribe(samples,language=lang,
-                    beam_size=1 if self.live or self.size_requested=="base" else 3,
+                    beam_size=1 if self.live or self.size_requested in ("tiny","base") else 3,
                     temperature=0.0,condition_on_previous_text=False,
                     vad_filter=True,vad_parameters={"min_silence_duration_ms":550},
                     word_timestamps=not self.live)

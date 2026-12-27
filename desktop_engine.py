@@ -10,6 +10,7 @@ from collections import deque
 from pathlib import Path
 
 import engine
+import speech_models
 import PyQt5
 if not getattr(sys, "frozen", False):
     os.environ["QT_PLUGIN_PATH"] = str(Path(PyQt5.__file__).parent / "Qt5" / "plugins")
@@ -19,13 +20,6 @@ from PyQt5.QtWidgets import QApplication, QWidget
 from notes import BPS, Library, export_audio, render, salient
 from review import Review
 from widgets import STYLE
-
-
-def options(data):
-    model, lang = data["model"], data["lang"]
-    if model not in ("base", "small") or lang not in ("ko", "", "en", "ja", "zh"):
-        raise ValueError("전사 옵션을 확인하세요.")
-    return model, lang
 
 
 def line_data(item):
@@ -48,6 +42,8 @@ class DesktopEngine(QWidget):
             self.speed = 1.
         if self.speed not in engine.SPEEDS:
             self.speed = 1.
+        self.store = root / "models"
+        self.download = None
         self.audio = None
         self.devices = {}
         self.probe = None
@@ -69,6 +65,90 @@ class DesktopEngine(QWidget):
         self.progress = message
         self.emit("activity", id=self.active, progress=message, pending=len(self.pending),
                   recording=bool(self.capture), paused=bool(self.capture and self.capture.paused))
+
+    def options(self, data):
+        model, lang = data["model"], data["lang"]
+        if model not in speech_models.CATALOG or lang not in ("ko", "", "en", "ja", "zh"):
+            raise ValueError("전사 옵션을 확인하세요.")
+        if speech_models.locate(model, self.store)[0] is None:
+            raise ValueError(f"{speech_models.CATALOG[model]['name']} 모델을 먼저 내려받으세요.")
+        return model, lang
+
+    def selected(self):
+        """저장한 모델이 삭제됐거나 설정이 손상됐으면 내장 모델로 돌아간다."""
+        # 손상된 설정 파일에서는 문자열 대신 목록이 나올 수 있다.
+        settings = {k: str(self.settings.value(k, default)) for k, default in (("model", "small"), ("lang", "ko"))}
+        try:
+            self.options(settings)
+        except ValueError:
+            settings["model"] = "small"
+            if settings["lang"] not in ("ko", "", "en", "ja", "zh"):
+                settings["lang"] = "ko"
+        return settings
+
+    def models(self):
+        return speech_models.describe(self.store, self.download.model if self.download else None)
+
+    def models_changed(self):
+        self.emit("models", models=self.models(), model=self.selected()["model"])
+
+    def start_download(self, model):
+        if model not in speech_models.CATALOG:
+            raise ValueError("지원하지 않는 모델입니다.")
+        if self.download:
+            raise ValueError("다른 모델을 받고 있습니다. 끝난 뒤 다시 시도하세요.")
+        if speech_models.locate(model, self.store)[0]:
+            raise ValueError("이미 사용할 수 있는 모델입니다.")
+        job = self.download = speech_models.Download(model, self.store)
+        job.progress.connect(self.download_progress)
+        job.finished.connect(self.download_done)
+        self.report_download(job, "downloading", speech_models.partial_bytes(model, self.store))
+        self.models_changed()
+        job.start()
+
+    def report_download(self, job, state, received, message=""):
+        self.emit("modelProgress", id=job.model, state=state, received=received, total=job.total, message=message)
+
+    def download_progress(self, received):
+        job = self.download
+        if job and self.sender() is job and not job.stop.is_set():
+            self.report_download(job, "downloading", received)
+
+    def download_done(self):
+        if not self.download or self.sender() is not self.download:
+            return
+        job, self.download = self.download, None
+        name = speech_models.CATALOG[job.model]["name"]
+        if job.installed:
+            self.report_download(job, "done", job.total, f"{name} 모델을 사용할 수 있습니다.")
+        elif job.stop.is_set():
+            self.report_download(job, "cancelled", 0, "모델 받기를 취소했습니다.")
+        else:
+            self.report_download(job, "error", speech_models.partial_bytes(job.model, self.store), job.error)
+        self.models_changed()
+
+    def stop_download(self):
+        """받은 부분을 남기고 멈춘다. 다음 실행에서 이어받을 수 있다."""
+        if self.download:
+            job, self.download = self.download, None
+            job.stop.set()
+            job.wait()
+
+    def delete_model(self, model):
+        if self.download and self.download.model == model:
+            raise ValueError("모델 받기를 먼저 취소하세요.")
+        keys = [key for key, _ in self.pending]
+        if self.active:
+            keys.append(self.active)
+        if any(self.lib.get(key)["model"] == model for key in keys):
+            raise ValueError("녹음·전사에 사용 중인 모델입니다. 작업이 끝난 뒤 삭제하세요.")
+        if engine.Recognizer.size == model:
+            engine.Recognizer.unload()
+        try:
+            speech_models.remove(model, self.store)
+        finally:
+            self.settings.setValue("model", self.selected()["model"])
+            self.models_changed()
 
     def scan(self):
         self.stop_probe()
@@ -126,20 +206,25 @@ class DesktopEngine(QWidget):
                 raise ValueError("녹음·전사 또는 기록 검토를 마친 뒤 닫아 주세요.")
             self.stop_probe()
             self.halt()
+            self.stop_download()
             QTimer.singleShot(0, QApplication.instance().quit)
             return True
         if self.reviewing:
             raise ValueError("열린 기록 검토 창을 먼저 닫아 주세요.")
         if method == "init":
-            settings = dict(model=self.settings.value("model", "small"), lang=self.settings.value("lang", "ko"))
-            try:
-                options(settings)
-            except ValueError:
-                settings = dict(model="small", lang="ko")
-            return dict(**settings, devices=self.scan(), speed=self.speed)
+            return dict(**self.selected(), devices=self.scan(), speed=self.speed, models=self.models())
         if method == "settings":
-            for k, value in zip(("model", "lang"), options(data)):
+            for k, value in zip(("model", "lang"), self.options(data)):
                 self.settings.setValue(k, value)
+        elif method == "models":
+            return self.models()
+        elif method == "modelDownload":
+            self.start_download(data["model"])
+        elif method == "modelDownloadCancel":
+            if self.download:
+                self.download.cancel()
+        elif method == "modelDelete":
+            self.delete_model(data["model"])
         elif method == "devices":
             return self.scan()
         elif method == "probe":
@@ -161,7 +246,7 @@ class DesktopEngine(QWidget):
         elif method == "enqueue":
             if self.capture:
                 raise ValueError("녹음을 먼저 종료하세요.")
-            model, lang = options(data)
+            model, lang = self.options(data)
             paths = [Path(p) for p in data["paths"]]
             if not paths or not all(p.is_file() for p in paths):
                 raise ValueError("음성 또는 영상 파일을 확인하세요.")
@@ -177,10 +262,11 @@ class DesktopEngine(QWidget):
         elif method == "record":
             if self.active or data["device"] not in self.devices:
                 raise ValueError("진행 중인 작업과 녹음 장치를 확인하세요.")
+            model, lang = self.options(data)
             self.stop_probe()
             self.halt()
             title = datetime.datetime.now().strftime("녹음  %m월 %d일  %H시 %M분")
-            self.active = self.lib.create(title, *options(data), "record")
+            self.active = self.lib.create(title, model, lang, "record")
             self.preview = []
             self.elapsed = 0
             self.capture = engine.Capture(self.audio, self.devices[data["device"]], self.lib.path(self.active))
@@ -269,8 +355,8 @@ class DesktopEngine(QWidget):
         elif method == "retry":
             if self.active or not self.lib.path(key).is_file():
                 raise ValueError("다른 작업이 진행 중이거나 음성이 없습니다.")
+            model, lang = self.options(data)
             self.halt()
-            model, lang = options(data)
             self.lib.update(key, model=model, lang=lang)
             self.pending.append((key, None))
             self.next_job()
@@ -323,7 +409,7 @@ class DesktopEngine(QWidget):
     def start_job(self, path=None, live=False):
         n = self.lib.get(self.active)
         r = self.job = engine.Recognizer(self.lib.path(self.active), "base" if live else n["model"],
-                                         n["lang"], path, live)
+                                         n["lang"], path, live, self.store)
         r.converted.connect(self.converted)
         if not live:
             r.progress.connect(self.activity)
@@ -448,6 +534,7 @@ class DesktopEngine(QWidget):
         self.watch.stop()
         self.stop_probe()
         self.halt()
+        self.stop_download()
         for worker in (self.capture, self.job):
             if worker:
                 worker.stop.set()

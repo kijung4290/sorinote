@@ -7,6 +7,7 @@
   <title>소리노트 · 오프라인 음성 전사</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./ux.js" defer></script>
+  <script src="./models.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -154,9 +155,11 @@
               <span class="option-label">모델</span>
               <select id="select-model" class="select-control" aria-label="전사 모델">
                 <option value="small">정밀 · Small</option>
-                <option value="base">빠르게 · Base</option>
               </select>
             </label>
+            <button type="button" id="btn-models" class="btn-text-mini btn-models" aria-haspopup="dialog" disabled>
+              <span id="btn-models-label">모델 관리</span>
+            </button>
           </div>
         </header>
 
@@ -680,7 +683,6 @@
             <span class="dialog-label">전사 모델</span>
             <select id="retry-model" class="select-control dialog-select" aria-label="다시 전사 모델">
               <option value="small">정밀 · Small</option>
-              <option value="base">빠르게 · Base</option>
             </select>
           </label>
         </div>
@@ -701,6 +703,19 @@
         <button type="submit" id="btn-retry-confirm" class="btn btn-primary">다시 전사 시작</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- 네이티브 대화상자: 전사 모델 관리 (목록은 models.js가 채움) -->
+  <dialog id="models-dialog" class="app-dialog models-dialog" aria-labelledby="models-dialog-title">
+    <header class="dialog-header">
+      <h3 id="models-dialog-title" class="dialog-title">전사 모델</h3>
+      <p class="dialog-sub">큰 모델일수록 정확한 편이지만 오래 걸립니다. 전사할 때는 인터넷을 쓰지 않습니다.</p>
+    </header>
+    <ul id="models-list" class="models-list"></ul>
+    <footer class="dialog-actions models-footer">
+      <p class="models-note">시간은 그래픽카드 없는 PC에서 짧은 음성으로 잰 어림값입니다. PC 성능과 녹음에 따라 달라집니다.</p>
+      <button type="button" id="btn-models-close" class="btn btn-secondary">닫기</button>
+    </footer>
   </dialog>
 
   <!-- 네이티브 대화상자: 노트 삭제 -->
