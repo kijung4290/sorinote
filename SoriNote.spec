@@ -32,7 +32,7 @@ bins = collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("onnxruntime")
 a = Analysis(["desktop_engine.py" if desktop else "app.py"],pathex=[],binaries=bins,datas=data,
              hiddenimports=collect_submodules("av")+["onnxruntime","PyQt5.QtSvg"],
              excludes=["tkinter","IPython","matplotlib","scipy","pandas","PIL","pytest","sympy"])
-# Qt에 포함된 구형 MSVC 런타임은 음성 엔진과 호환되지 않는다.
+# Qt의 구형 MSVC 복사본을 제외한다. Electron 빌드는 scripts/runtime.py에서 최신 x64 CRT를 따로 넣는다.
 a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in {
     "msvcp140.dll","msvcp140_1.dll","msvcp140_2.dll","vcruntime140.dll","vcruntime140_1.dll","concrt140.dll"}]
 pyz = PYZ(a.pure)

@@ -5,6 +5,21 @@ const assert = require('node:assert/strict')
 const { setTimeout: wait } = require('node:timers/promises')
 const { launchEngine } = require('../desktop/engine.cjs')
 const { createHash } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
+
+function checkRuntime(pid, root) {
+  const required = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll']
+  // 빌드 PC에 미리 설치된 DLL로 검사가 통과하지 않도록 실제 로드 경로를 확인한다.
+  const command = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' +
+    '(Get-Process -Id ' + pid + ').Modules | ForEach-Object { $_.FileName }'
+  const paths = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { encoding: 'utf8', windowsHide: true }).toLowerCase().trim().split(/\r?\n/)
+  for (const file of required) {
+    const expected = path.join(root, '_internal', file).toLowerCase()
+    assert(paths.includes(expected), file + '을 엔진 폴더에서 불러오지 못했습니다.')
+  }
+  console.log('앱에 포함한 Visual C++ 런타임 4개 로드 확인')
+}
 
 async function main() {
   const root = path.resolve('dist/win-unpacked/resources')
@@ -12,13 +27,15 @@ async function main() {
   const isolated = fs.mkdtempSync(path.resolve('tmp', 'engine-check-'))
   process.env.LOCALAPPDATA = isolated
   const events = []
+  const directory = onlyEngine ? path.resolve('tmp/engine-dist/SoriEngine') : path.join(root, 'engine')
   const runner = launchEngine({
-    packaged: true, root: onlyEngine ? path.resolve('tmp/engine-dist/SoriEngine') : path.join(root, 'engine'),
+    packaged: true, root: directory,
     notify: e => events.push(e), fatal: message => { throw Error(message) }
   })
   const call = runner.call
   try {
     const opts = await call('init')
+    checkRuntime(runner.pid, directory)
     assert.equal(opts.model, 'small')
     assert.deepEqual(await call('list'), [])
     const sample = path.resolve('tmp/회의.m4a')

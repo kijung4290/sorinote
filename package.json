@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.cjs",
-    "build:engine": "python -m PyInstaller --noconfirm --clean --workpath tmp/engine-build --distpath tmp/engine-dist SoriNote.spec -- --desktop",
+    "build:engine": "python -m PyInstaller --noconfirm --clean --workpath tmp/engine-build --distpath tmp/engine-dist SoriNote.spec -- --desktop && python scripts/runtime.py",
     "build:win": "electron-builder --win nsis --x64 --publish never",
     "dist": "npm run build:engine && npm run build:win",
     "smoke": "node tests/smoke.cjs"

@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 45
     env:
       PYTHONUTF8: "1"
-      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +50,8 @@ jobs:
       - name: 고정한 모델과 체크섬 확인
         run: python scripts/models.py
       - name: Python 기능 시험
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -v
       - name: Electron 업데이트 시험
         run: npm test
